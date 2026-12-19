@@ -1,0 +1,64 @@
+import type { ReactNode } from "react";
+import { Volume2 } from "lucide-react";
+import type { Accent } from "../types/card";
+
+interface SpeakTagProps {
+  /** 标签属性中的标准英文文本（供 TTS 朗读，不含音标符号） */
+  text?: string;
+  /** 标签指定的口音（缺省时使用卡片全局默认口音） */
+  accent?: string;
+  /** 当前卡片默认口音 */
+  defaultAccent: Accent;
+  /** 当前正在朗读的文本，用于高亮正在发声的芯片 */
+  activeText: string | null;
+  /** 点击触发朗读的回调函数 */
+  onSpeak: (text: string, accent: Accent) => void;
+  /** 标签内部嵌套的 Markdown 渲染内容 */
+  children?: ReactNode;
+}
+
+/**
+ * 将自定义 `<speak text="..." accent="...">...</speak>` 标签渲染为可点击朗读的内联交互组件。
+ */
+export function SpeakTag({
+  text,
+  accent,
+  defaultAccent,
+  activeText,
+  onSpeak,
+  children,
+}: SpeakTagProps) {
+  const resolvedText = (text ?? "").trim();
+  const resolvedAccent: Accent =
+    accent === "uk" || accent === "us" ? accent : defaultAccent;
+  const isSpeaking = Boolean(resolvedText) && activeText === resolvedText;
+
+  if (!resolvedText) {
+    return <span>{children}</span>;
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => onSpeak(resolvedText, resolvedAccent)}
+      title={`点击朗读 (${resolvedAccent.toUpperCase()}): ${resolvedText}`}
+      className={[
+        "group inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-left align-baseline transition-colors",
+        "border cursor-pointer select-text",
+        isSpeaking
+          ? "border-indigo-400 bg-indigo-50 text-indigo-800 shadow-xs"
+          : "border-slate-200/80 bg-slate-50/90 text-slate-800 hover:border-indigo-300 hover:bg-indigo-50/60",
+      ].join(" ")}
+    >
+      <Volume2
+        className={[
+          "h-3.5 w-3.5 shrink-0 transition-transform",
+          isSpeaking
+            ? "text-indigo-600 scale-110 animate-pulse"
+            : "text-slate-400 group-hover:text-indigo-500",
+        ].join(" ")}
+      />
+      <span className="leading-snug">{children}</span>
+    </button>
+  );
+}
