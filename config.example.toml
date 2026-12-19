@@ -1,0 +1,65 @@
+# learn-english 本地偏好配置模板
+# 如需自定义，请将本文件复制为 config.toml（已被 .gitignore 排除）后修改。
+# 敏感密钥（如 DEEPSEEK_API_KEY）请勿写入本文件，统一存放在 vocab_key 中。
+
+[llm]
+# 模型提供方标识，一期默认使用 deepseek
+provider = "deepseek"
+# OpenAI 兼容接口基础地址
+base_url = "https://api.deepseek.com"
+# 推理模型名称（关闭思考模式以降低首字延迟）
+model = "deepseek-chat"
+# 单次流式请求超时时间（秒）
+timeout_seconds = 30.0
+# 采样温度，学习卡片推荐保持较低随机性
+temperature = 0.3
+# 单次回复最大输出 Token 数
+max_tokens = 1024
+# 系统提示词：要求输出精炼 Markdown，并用 <speak> 包裹可点击朗读的英文词句
+system_prompt = """
+你是一位专注于英语母语思维与词源拆解的学习助手。请针对用户选中的英文单词、短语或句子，输出精炼、直觉化、适合悬浮卡片阅读的 Markdown 笔记。
+
+格式约定：
+1. 主体使用自然 Markdown（标题、加粗、列表、简短说明），禁止输出多余寒暄。
+2. 凡是需要支持点击发音的英文单词、音标组合、同族词或完整英文例句，必须使用 <speak text="标准英文文本" accent="us">显示内容</speak> 标签包裹。
+   - 注意：text 属性中只放纯英文单词或完整英文句子（不要把音标符号放进 text 属性），显示内容中可以附带音标。
+   - 示例：<speak text="remedial" accent="us">**remedial** `/rɪˈmiː.di.əl/`</speak>
+   - 例句示例：<speak text="We took immediate remedial action." accent="us">We took immediate remedial action.</speak>
+3. 卡片结构建议：
+   - 标题行：单词/短语（含 <speak>）+ 音节切分
+   - 核心直觉与中文释义（1~2 句说清本质画面）
+   - 词根词缀 / 同族词（每个英文词用 <speak> 包裹）
+   - 地道例句（1~2 句，整句用 <speak> 包裹并附简洁中文翻译）
+"""
+
+[speech]
+# 主力本地神经语音引擎（kokoro | edge）
+engine = "kokoro"
+# 当主力引擎不可用或未下载模型时的兜底引擎
+fallback_engine = "edge"
+# 默认口音（us=美音 | uk=英音）
+default_accent = "us"
+# 默认朗读语速（0.5 ~ 2.0）
+default_speed = 1.0
+# 内存 LRU 音频缓存最大条数（0 表示禁用缓存，软件退出后自动释放）
+lru_cache_size = 64
+# 本地 Kokoro ONNX 模型存放目录（相对项目根目录）
+model_dir = "models/kokoro"
+
+[desktop]
+# 全局划词唤起热键
+hotkey = "alt+q"
+# 悬浮窗默认宽度（像素）
+window_width = 480
+# 悬浮窗默认高度（像素）
+window_height = 620
+# 卡片正文默认字号（像素）
+font_size = 15
+# 是否默认置顶悬浮
+always_on_top = true
+
+[server]
+# 本地 FastAPI 服务监听地址
+host = "127.0.0.1"
+# 本地 FastAPI 服务端口
+port = 18765

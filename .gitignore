@@ -1,0 +1,38 @@
+# 个人学习资料与版权书籍（严禁入库）
+data/
+
+# 敏感密钥文件（仅提交脱敏模板 vocab_key.example）
+vocab_key
+vocab_key.*
+!vocab_key.example
+
+# 本地个人偏好配置（仅提交模板 config.example.toml）
+config.toml
+
+# 本地 TTS 模型权重（运行按需下载）
+models/
+*.onnx
+*.bin
+
+# Python 环境与缓存
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 前端依赖与构建产物
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# 日志与系统临时文件
+*.log
+logs/
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
