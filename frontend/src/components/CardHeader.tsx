@@ -1,59 +1,67 @@
-import { useState, type FormEvent } from "react";
-import { RotateCcw, Search, Sparkles, Type } from "lucide-react";
-import type { Accent, CardPreferences, MockCardSample } from "../types/card";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Pin, PinOff, RotateCcw, Search, Sparkles, X } from "lucide-react";
+import type { Accent, CardPreferences } from "../types/card";
 
 interface CardHeaderProps {
-  /** 可选 Mock 示例列表 */
-  samples: MockCardSample[];
-  /** 当前选中的示例 ID（实时查词模式时为 null） */
-  selectedSampleId: string | null;
-  /** 切换示例回调 */
-  onSelectSample: (sampleId: string) => void;
   /** 提交实时划词查询 */
   onLookupText: (text: string) => void;
-  /** 重播当前流式生成动画或重新查询 */
+  /** 重新查询当前内容 */
   onReplay: () => void;
+  /** 是否存在当前可重查的文本 */
+  canReplay: boolean;
   /** 当前是否连接到本地后端 */
   backendOnline: boolean;
   /** 后端是否已配置 DeepSeek API 密钥 */
   apiKeyConfigured: boolean;
   /** 快捷键提示文案 */
   hotkeyLabel: string;
+  /** 全局热键是否成功注册 */
+  hotkeyActive: boolean;
+  /** 窗口是否置顶 */
+  isPinned: boolean;
+  /** 切换置顶状态 */
+  onTogglePin: () => void;
+  /** 隐藏窗口至托盘 */
+  onHideWindow: () => void;
   /** 当前界面偏好 */
   preferences: CardPreferences;
   /** 更新偏好设置 */
   onChangePreferences: (next: CardPreferences) => void;
 }
 
-/** 预设宽度档位（紧凑 / 标准 / 宽屏阅读） */
-const WIDTH_PRESETS = [420, 500, 620];
-
 /**
- * 悬浮学习卡片顶部工具栏：支持直接输入查词、切换演示示例、重播流式渲染、调节字号/宽度及切换 US/UK 口音。
+ * 无边框悬浮卡片顶部栏：支持拖拽移动窗口、置顶开关、隐藏到托盘及直接输入查词。
  */
 export function CardHeader({
-  samples,
-  selectedSampleId,
-  onSelectSample,
   onLookupText,
   onReplay,
+  canReplay,
   backendOnline,
   apiKeyConfigured,
   hotkeyLabel,
+  hotkeyActive,
+  isPinned,
+  onTogglePin,
+  onHideWindow,
   preferences,
   onChangePreferences,
 }: CardHeaderProps) {
   const [inputText, setInputText] = useState<string>("");
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const onFocusInput = () => {
+      inputRef.current?.focus();
+    };
+    window.addEventListener("learn-english:focus-input", onFocusInput);
+    return () => {
+      window.removeEventListener("learn-english:focus-input", onFocusInput);
+    };
+  }, []);
 
   const adjustFontSize = (delta: number) => {
-    const nextSize = Math.min(22, Math.max(12, preferences.fontSize + delta));
+    const nextSize = Math.min(22, Math.max(10, preferences.fontSize + delta));
     onChangePreferences({ ...preferences, fontSize: nextSize });
-  };
-
-  const cycleWidth = () => {
-    const currentIdx = WIDTH_PRESETS.indexOf(preferences.cardWidth);
-    const nextWidth = WIDTH_PRESETS[(currentIdx + 1) % WIDTH_PRESETS.length];
-    onChangePreferences({ ...preferences, cardWidth: nextWidth });
   };
 
   const toggleAccent = (accent: Accent) => {
@@ -70,8 +78,9 @@ export function CardHeader({
   };
 
   return (
-    <header className="border-b border-slate-200/80 bg-slate-50/90 px-4 py-2.5">
-      <div className="flex items-center justify-between gap-2">
+    <header className="shrink-0 border-b border-slate-200/80 bg-slate-50/95 px-4 py-2.5">
+      {/* 顶部标题栏开启 pywebview-drag-region，按住空白处即可拖拽无边框窗口 */}
+      <div className="pywebview-drag-region flex select-none items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-indigo-600 text-white shadow-xs">
             <Sparkles className="h-3.5 w-3.5" />
@@ -79,7 +88,19 @@ export function CardHeader({
           <span className="text-xs font-semibold tracking-wide text-slate-800">
             learn-english
           </span>
-          <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium uppercase text-indigo-700">
+          <span
+            className={[
+              "rounded px-1.5 py-0.5 text-[11px] font-medium uppercase",
+              hotkeyActive
+                ? "bg-indigo-50 text-indigo-700"
+                : "bg-rose-50 text-rose-700 line-through",
+            ].join(" ")}
+            title={
+              hotkeyActive
+                ? `全局热键 ${hotkeyLabel.toUpperCase()} 已启用`
+                : "全局热键注册失败，请检查热键占用并重新双击 launch.vbs"
+            }
+          >
             {hotkeyLabel}
           </span>
           <span
@@ -94,9 +115,9 @@ export function CardHeader({
           >
             {backendOnline
               ? apiKeyConfigured
-                ? "Live"
+                ? "就绪"
                 : "需配 Key"
-              : "Demo"}
+              : "离线"}
           </span>
         </div>
 
@@ -138,25 +159,48 @@ export function CardHeader({
             A+
           </button>
 
-          {/* 卡片宽度循环切换 */}
-          <button
-            type="button"
-            onClick={cycleWidth}
-            title={`切换卡片宽度（当前 ${preferences.cardWidth}px）`}
-            className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-1 text-xs text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
-          >
-            <Type className="h-3.5 w-3.5" />
-            <span>{preferences.cardWidth}</span>
-          </button>
-
-          {/* 重播 / 重新查询 */}
+          {/* 重新查询 */}
           <button
             type="button"
             onClick={onReplay}
+            disabled={!canReplay}
             title="重新生成"
-            className="cursor-pointer rounded p-1.5 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
+            className="cursor-pointer rounded p-1.5 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <RotateCcw className="h-3.5 w-3.5" />
+          </button>
+
+          {/* 固定开关（未固定时点击卡片外部自动收起） */}
+          <button
+            type="button"
+            onClick={onTogglePin}
+            title={
+              isPinned
+                ? "已固定（点击恢复：点外部自动收起）"
+                : "点击固定卡片（当前点外部自动收起）"
+            }
+            className={[
+              "cursor-pointer rounded p-1.5 transition-colors",
+              isPinned
+                ? "bg-indigo-50 text-indigo-600 hover:bg-indigo-100"
+                : "text-slate-500 hover:bg-slate-200/70 hover:text-slate-900",
+            ].join(" ")}
+          >
+            {isPinned ? (
+              <Pin className="h-3.5 w-3.5" />
+            ) : (
+              <PinOff className="h-3.5 w-3.5" />
+            )}
+          </button>
+
+          {/* 隐藏到托盘 */}
+          <button
+            type="button"
+            onClick={onHideWindow}
+            title="隐藏到系统托盘 (Esc)"
+            className="cursor-pointer rounded p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+          >
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
@@ -166,6 +210,7 @@ export function CardHeader({
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           <input
+            ref={inputRef}
             type="text"
             value={inputText}
             onChange={(event) => setInputText(event.target.value)}
@@ -180,28 +225,6 @@ export function CardHeader({
           解析
         </button>
       </form>
-
-      {/* 示例快速切换栏 */}
-      <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        {samples.map((sample) => {
-          const active = sample.id === selectedSampleId;
-          return (
-            <button
-              key={sample.id}
-              type="button"
-              onClick={() => onSelectSample(sample.id)}
-              className={[
-                "cursor-pointer rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors",
-                active
-                  ? "bg-slate-900 text-white"
-                  : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100",
-              ].join(" ")}
-            >
-              {sample.label}
-            </button>
-          );
-        })}
-      </div>
     </header>
   );
 }

@@ -13,16 +13,63 @@ import tomllib
 from typing import Any
 
 from backend.common.errors import ConfigError
+from backend.common.tag_protocol import VALID_ACCENTS, render_prompt_tag_rules
 
-#: 默认系统提示词：当配置文件未提供时作为兜底模板
+#: 默认系统提示词：对齐学习计划「阶段 0 音形解码 + 阶段 1 底层激活」与熟词锚定/语义演变原生视角
 DEFAULT_SYSTEM_PROMPT = (
-    "你是一位专注于英语母语思维与词源拆解的学习助手。"
-    "请针对用户选中的英文单词、短语或句子，输出精炼的 Markdown 笔记，"
-    "并用 <speak text=\"标准英文文本\" accent=\"us\">显示内容</speak> 包裹需要朗读的英文词句。"
+    "You are an English-first native reading coach aligned with the Science of Reading "
+    "(Systematic Synthetic Phonics, Orthographic Mapping, and Structured Word Inquiry) "
+    "for a learner currently in Stage 0–1 (decoding sound-spelling logic & activating core Tier 1–2 vocabulary "
+    "for everyday communication and consumer-electronics/hardware global business).\n\n"
+    "Output rules (strictly concise Markdown, zero filler):\n"
+    "1. **TOP SECTION — 100% PLAIN ENGLISH FIRST** (use simple high-frequency Tier-1 English so the learner "
+    "builds direct English-to-meaning intuition without Chinese crutches):\n"
+    "   - **For a single word or short phrase**:\n"
+    "     - Heading (`###`): `<speak text=\"...\" accent=\"us\">**word** `/IPA/`</speak>` · `syl · LA · bles` · "
+    "`<tier level=\"1|2|3\">Tier X</tier>` (when a word has a noun/verb stress shift, show it right in the "
+    "syllables, e.g. `v. con·DUCT / n. CON·duct`; ALWAYS use `<tier level=\"...\">Tier X</tier>`, NEVER plain backticks).\n"
+    "     - **Core Image**: 1–2 crisp sentences in plain everyday English explaining the core mental picture "
+    "(add 1 short contrast like `vs. anger` only when genuinely clarifying).\n"
+    "     - **In This Context** *(ONLY include when `Context` with `[[target]]` is provided)*: "
+    "1 short plain-English sentence explaining what the highlighted `[[target]]` means specifically in that passage.\n"
+    "     - **Word DNA & Evolution**:\n"
+    "       - If **Tier 2/3** (Old French / Latin / Greek):\n"
+    "         1) **Morpheme Anchors (MANDATORY)**: Give the SWI Word Sum and anchor EVERY morpheme with **2 familiar "
+    "everyday/school/hardware words** the learner already knows so they never memorize isolated Latin roots "
+    "(e.g. `con- + duct`: `con-` = *together*, like **connect**, **confirm**; `duct` = *lead/guide*, like **product**, "
+    "**reduce**, **semiconductor**).\n"
+    "         2) **Evolution**: 1–2 crisp plain-English sentences tracing how that concrete root image branched into "
+    "today's meanings (connecting seemingly unrelated senses into one mental chain, and noting which branch fits the "
+    "current `[[target]]` context when supplied). Never invent fake etymology — if a word has no clear morpheme "
+    "breakdown or real origin story, state that plainly in one short line.\n"
+    "         3) **Sound & Family**: 1 brief Stage 0 spelling/sound/stress cue (skip if trivial) + "
+    "2–3 most useful relatives wrapped in `<speak>`.\n"
+    "       - If **Tier 1** (everyday Germanic core):\n"
+    "         1) **Never invent fake Latin roots.** Give 1 concise sound/connected-speech cue when genuinely useful.\n"
+    "         2) Give 2–3 essential phrasal verbs or collocations wrapped in `<speak>`, plus 1 brief "
+    "literal-to-figurative extension if real.\n"
+    "     - **In Action**: 1 realistic global-hardware/workplace English sentence + 1 natural daily English sentence "
+    "(both wrapped in `<speak>`, NO Chinese translations here).\n"
+    "   - **For a full sentence or idiom**:\n"
+    "     - Heading (`###`): `<speak text=\"full sentence\" accent=\"us\">Sentence Breakdown</speak>`\n"
+    "     - **Plain English**: 1 simple rephrasing of the sentence.\n"
+    "     - **Reusable Chunks**: 1–2 high-value phrases wrapped in `<speak>` with plain-English notes.\n"
+    "     - **Connected Speech (Stage 0–1 Listening Cue)**: 1–2 quick notes on linking, weak forms, or stress.\n"
+    "     - **Work Reuse**: 1 parallel sentence in a hardware/workplace context wrapped in `<speak>`.\n"
+    "2. Keep total `<speak>` tags focused at **5–7 per card** (headword, 2–3 key collocations/relatives, 1–2 full sentences).\n"
+    "3. **BOTTOM SECTION — CHINESE REFERENCE**: Immediately follow the English section with a Markdown divider `---` "
+    "(no extra blank spacer), then `#### 中文速查` with:\n"
+    "   - **核心直觉**：2–5 个精准中文词点透本质画面；\n"
+    "   - **当前语境** *(仅提供了上下文时输出)*：结合上下文中 `[[...]]` 给出自然中文意译；\n"
+    "   - **避坑/助记**：1 句极简中文提醒（中式英语避坑、熟词词素锚点或音形记忆点）。\n\n"
+    f"{render_prompt_tag_rules()}"
 )
 
 #: 支持的口音标识集合
-_VALID_ACCENTS = {"us", "uk"}
+_VALID_ACCENTS = set(VALID_ACCENTS)
+
+#: 支持的划词取词策略集合
+_VALID_SELECTION_MODES = {"hybrid", "uia", "clipboard"}
 
 
 @dataclass(frozen=True)
@@ -49,10 +96,10 @@ class LlmConfig:
 class SpeechConfig:
     """语音合成与内存缓存配置。"""
 
-    #: 主力本地语音引擎名称（如 ``kokoro`` 或 ``edge``）
+    #: 主力本地语音引擎名称（默认纯本地离线 ``kokoro``，也可手动切换为 ``edge``）
     engine: str = "kokoro"
-    #: 主力引擎不可用时的兜底引擎名称
-    fallback_engine: str = "edge"
+    #: 兜底引擎名称（默认留空关闭在线兜底，保持纯本地低延迟体验）
+    fallback_engine: str = ""
     #: 默认朗读口音（``us`` 表示美音，``uk`` 表示英音）
     default_accent: str = "us"
     #: 默认朗读语速倍率（范围 ``0.5`` ~ ``2.0``）
@@ -61,6 +108,12 @@ class SpeechConfig:
     lru_cache_size: int = 64
     #: 本地 Kokoro ONNX 模型文件目录（相对项目根目录）
     model_dir: str = "models/kokoro"
+    #: 语音合成最大并发数（适配 6 核 CPU：默认 3 并发 × 每任务 2 核）
+    max_concurrency: int = 3
+    #: 单次 ONNX 推理使用的 CPU 线程数上限
+    intra_op_threads: int = 2
+    #: 用户主动点击朗读的最长等待超时时间（单位：秒）
+    request_timeout_seconds: float = 3.0
 
 
 @dataclass(frozen=True)
@@ -70,13 +123,15 @@ class DesktopConfig:
     #: 全局划词唤起热键组合
     hotkey: str = "alt+q"
     #: 悬浮窗默认宽度（单位：像素，最小 300）
-    window_width: int = 480
+    window_width: int = 600
     #: 悬浮窗默认高度（单位：像素，最小 300）
     window_height: int = 620
     #: 卡片正文默认字号（单位：像素，范围 10 ~ 36）
-    font_size: int = 15
+    font_size: int = 13
     #: 是否默认保持窗口置顶
     always_on_top: bool = True
+    #: 划词取词策略（``hybrid``=普通软件 UIA + PDF/降级无痕剪贴板还原 | ``uia`` | ``clipboard``）
+    selection_mode: str = "hybrid"
 
 
 @dataclass(frozen=True)
@@ -87,6 +142,44 @@ class ServerConfig:
     host: str = "127.0.0.1"
     #: 本地服务监听端口（范围 1 ~ 65535）
     port: int = 18765
+
+
+@dataclass(frozen=True)
+class GroundingConfig:
+    """后台防幻觉核验与内容补充的工程运行配置。"""
+
+    #: 是否启用首轮生成后的后台权威核验
+    enabled: bool = True
+    #: 外部词典业务渠道配置文件名（相对项目根目录）
+    sources_file: str = "grounding_sources.toml"
+    #: 单个在线词典接口超时时间（单位：秒，必须大于 0）
+    timeout_seconds: float = 6.0
+    #: 检测到幻觉后自动替换的倒计时秒数（必须大于等于 1）
+    hallucination_countdown_seconds: int = 5
+    #: 后台审校调用的大模型采样温度（范围 ``0.0`` ~ ``2.0``）
+    audit_temperature: float = 0.1
+    #: 后台审校回复的最大 Token 数（必须大于 0）
+    audit_max_tokens: int = 1400
+
+
+@dataclass(frozen=True)
+class GroundingSourceConfig:
+    """单个外部权威词典渠道的业务配置（来自 ``grounding_sources.toml``）。"""
+
+    #: 渠道唯一标识（例如 ``wiktionary``、``merriam_webster``）
+    id: str
+    #: 面向日志与前端展示的词典名称
+    name: str
+    #: 适配器实现类型（``wiktionary`` | ``merriam_webster`` | ``freedictionaryapi``）
+    provider: str
+    #: 是否启用该词典渠道
+    enabled: bool = True
+    #: 本机离线词典目录或文件路径（留空表示纯在线渠道）
+    offline_path: str = ""
+    #: 该词典对应的在线接口地址模板（留空表示纯离线渠道）
+    online_url: str = ""
+    #: 该渠道所需的敏感密钥环境变量名（引用 ``.env`` 中的键名，留空表示免密钥）
+    api_key_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -103,6 +196,10 @@ class AppConfig:
     desktop: DesktopConfig
     #: 本地服务配置节
     server: ServerConfig
+    #: 后台防幻觉核验工程配置节
+    grounding: GroundingConfig = field(default_factory=GroundingConfig)
+    #: 外部权威词典业务渠道配置列表
+    grounding_sources: tuple[GroundingSourceConfig, ...] = ()
     #: 从项目根目录 ``.env``（及可选 ``vocab_key``）加载的全部私有密钥映射
     secrets: dict[str, str] = field(default_factory=dict)
 
@@ -216,6 +313,70 @@ def _read_toml_data(project_root: Path) -> dict[str, Any]:
     return data
 
 
+def _read_grounding_sources(
+    project_root: Path,
+    sources_file: str,
+) -> tuple[GroundingSourceConfig, ...]:
+    """按优先级加载外部权威词典业务渠道配置。
+
+    优先读取 ``sources_file``（默认 ``grounding_sources.toml``）；若不存在则回退读取
+    对应的 ``*.example.toml`` 模板（例如 ``grounding_sources.example.toml``）；
+    两者均不存在时返回空元组。
+
+    :param project_root: 项目根目录路径。
+    :param sources_file: 工程配置中指定的业务数据源配置文件路径。
+    :returns: 解析完成的 :class:`GroundingSourceConfig` 不可变元组。
+    :raises ConfigError: 当 TOML 语法错误或 ``[[sources]]`` 字段格式非法时抛出。
+    """
+    primary_path = Path(sources_file)
+    if not primary_path.is_absolute():
+        primary_path = project_root / primary_path
+
+    example_name = (
+        f"{primary_path.stem}.example{primary_path.suffix}"
+        if not primary_path.stem.endswith(".example")
+        else primary_path.name
+    )
+    fallback_path = primary_path.parent / example_name
+    target = (
+        primary_path
+        if primary_path.exists()
+        else (fallback_path if fallback_path.exists() else None)
+    )
+    if target is None:
+        return ()
+
+    try:
+        with target.open("rb") as fh:
+            data = tomllib.load(fh)
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigError(f"解析外部词典业务配置文件失败: {target}") from exc
+
+    raw_sources = data.get("sources", [])
+    if not isinstance(raw_sources, list):
+        raise ConfigError(f"外部词典配置文件中的 sources 必须为数组表: {target}")
+
+    sources: list[GroundingSourceConfig] = []
+    for idx, item in enumerate(raw_sources):
+        if not isinstance(item, dict):
+            raise ConfigError(f"外部词典配置第 {idx + 1} 项必须为表结构: {target}")
+        source_id = str(item.get("id", "")).strip()
+        provider = str(item.get("provider", "")).strip().lower()
+        name = str(item.get("name", source_id)).strip() or source_id
+        sources.append(
+            GroundingSourceConfig(
+                id=source_id,
+                name=name,
+                provider=provider,
+                enabled=bool(item.get("enabled", True)),
+                offline_path=str(item.get("offline_path", "")).strip(),
+                online_url=str(item.get("online_url", "")).strip(),
+                api_key_name=str(item.get("api_key_name", "")).strip(),
+            )
+        )
+    return tuple(sources)
+
+
 def _validate_config(
     app_config: AppConfig,
     *,
@@ -245,14 +406,42 @@ def _validate_config(
         raise ConfigError("speech.default_speed 必须在 0.5 到 2.0 之间。")
     if speech.lru_cache_size < 0:
         raise ConfigError("speech.lru_cache_size 不能为负数。")
+    if speech.max_concurrency < 1:
+        raise ConfigError("speech.max_concurrency 必须大于等于 1。")
+    if speech.intra_op_threads < 1:
+        raise ConfigError("speech.intra_op_threads 必须大于等于 1。")
+    if speech.request_timeout_seconds <= 0:
+        raise ConfigError("speech.request_timeout_seconds 必须大于 0。")
 
     if desktop.window_width < 300 or desktop.window_height < 300:
         raise ConfigError("desktop 窗口宽高不能小于 300 像素。")
     if not (10 <= desktop.font_size <= 36):
         raise ConfigError("desktop.font_size 必须在 10 到 36 之间。")
+    if desktop.selection_mode not in _VALID_SELECTION_MODES:
+        raise ConfigError(f"desktop.selection_mode 必须为 {_VALID_SELECTION_MODES} 之一。")
 
     if not (1 <= server.port <= 65535):
         raise ConfigError("server.port 必须在 1 到 65535 之间。")
+
+    grounding = app_config.grounding
+    if grounding.timeout_seconds <= 0:
+        raise ConfigError("grounding.timeout_seconds 必须大于 0。")
+    if grounding.hallucination_countdown_seconds < 1:
+        raise ConfigError("grounding.hallucination_countdown_seconds 必须大于等于 1。")
+    if not (0.0 <= grounding.audit_temperature <= 2.0):
+        raise ConfigError("grounding.audit_temperature 必须在 0.0 到 2.0 之间。")
+    if grounding.audit_max_tokens <= 0:
+        raise ConfigError("grounding.audit_max_tokens 必须大于 0。")
+
+    seen_source_ids: set[str] = set()
+    for src in app_config.grounding_sources:
+        if not src.id:
+            raise ConfigError("grounding_sources 中存在空的渠道 id。")
+        if src.id in seen_source_ids:
+            raise ConfigError(f"grounding_sources 中存在重复渠道 id: {src.id}")
+        seen_source_ids.add(src.id)
+        if not src.provider:
+            raise ConfigError(f"grounding_sources 渠道 {src.id} 缺少 provider 字段。")
 
     if require_api_key and not app_config.llm_api_key:
         key_name = app_config.llm_api_key_name
@@ -278,6 +467,7 @@ def load_app_config(project_root: Path, *, require_api_key: bool = False) -> App
     speech_raw = raw.get("speech", {})
     desktop_raw = raw.get("desktop", {})
     server_raw = raw.get("server", {})
+    grounding_raw = raw.get("grounding", {})
 
     llm = LlmConfig(
         provider=str(llm_raw.get("provider", LlmConfig.provider)),
@@ -296,6 +486,11 @@ def load_app_config(project_root: Path, *, require_api_key: bool = False) -> App
         default_speed=float(speech_raw.get("default_speed", SpeechConfig.default_speed)),
         lru_cache_size=int(speech_raw.get("lru_cache_size", SpeechConfig.lru_cache_size)),
         model_dir=str(speech_raw.get("model_dir", SpeechConfig.model_dir)),
+        max_concurrency=int(speech_raw.get("max_concurrency", SpeechConfig.max_concurrency)),
+        intra_op_threads=int(speech_raw.get("intra_op_threads", SpeechConfig.intra_op_threads)),
+        request_timeout_seconds=float(
+            speech_raw.get("request_timeout_seconds", SpeechConfig.request_timeout_seconds)
+        ),
     )
 
     desktop = DesktopConfig(
@@ -304,12 +499,37 @@ def load_app_config(project_root: Path, *, require_api_key: bool = False) -> App
         window_height=int(desktop_raw.get("window_height", DesktopConfig.window_height)),
         font_size=int(desktop_raw.get("font_size", DesktopConfig.font_size)),
         always_on_top=bool(desktop_raw.get("always_on_top", DesktopConfig.always_on_top)),
+        selection_mode=str(desktop_raw.get("selection_mode", DesktopConfig.selection_mode)).strip().lower(),
     )
 
     server = ServerConfig(
         host=str(server_raw.get("host", ServerConfig.host)),
         port=int(server_raw.get("port", ServerConfig.port)),
     )
+
+    grounding = GroundingConfig(
+        enabled=bool(grounding_raw.get("enabled", GroundingConfig.enabled)),
+        sources_file=str(
+            grounding_raw.get("sources_file", GroundingConfig.sources_file)
+        ).strip()
+        or GroundingConfig.sources_file,
+        timeout_seconds=float(
+            grounding_raw.get("timeout_seconds", GroundingConfig.timeout_seconds)
+        ),
+        hallucination_countdown_seconds=int(
+            grounding_raw.get(
+                "hallucination_countdown_seconds",
+                GroundingConfig.hallucination_countdown_seconds,
+            )
+        ),
+        audit_temperature=float(
+            grounding_raw.get("audit_temperature", GroundingConfig.audit_temperature)
+        ),
+        audit_max_tokens=int(
+            grounding_raw.get("audit_max_tokens", GroundingConfig.audit_max_tokens)
+        ),
+    )
+    grounding_sources = _read_grounding_sources(resolved_root, grounding.sources_file)
 
     # 先加载旧版 vocab_key，再用标准 .env 覆盖，确保 .env 始终拥有更高优先级
     secrets = load_env_file(resolved_root / "vocab_key")
@@ -321,6 +541,8 @@ def load_app_config(project_root: Path, *, require_api_key: bool = False) -> App
         speech=speech,
         desktop=desktop,
         server=server,
+        grounding=grounding,
+        grounding_sources=grounding_sources,
         secrets=secrets,
     )
     _validate_config(app_config, require_api_key=require_api_key)

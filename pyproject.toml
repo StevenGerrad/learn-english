@@ -17,6 +17,7 @@ dependencies = [
     "pywebview>=5.3.0",
     "pystray>=0.19.5",
     "pillow>=11.0.0",
+    "comtypes>=1.4.0",
 ]
 
 [project.optional-dependencies]

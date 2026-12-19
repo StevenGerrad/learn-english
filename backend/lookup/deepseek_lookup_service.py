@@ -16,19 +16,22 @@ _LOGGER = get_logger(__name__)
 
 
 def _build_user_prompt(param: LookupParam) -> str:
-    """将划词参数组装为发送给大模型的用户提示词。
+    """将划词参数与前后语境组装为发送给大模型的用户提示词。
 
     :param param: 已通过校验的划词解析请求参数。
-    :returns: 包含目标文本、可选语境原句、来源提示与口音偏好的提示词文本。
+    :returns: 包含目标文本、带 ``[[目标词]]`` 标记的同段语境、来源提示与口音偏好的提示词文本。
     """
     lines = [
-        f"请解析以下英文内容（默认 `<speak>` 口音属性使用 `{param.accent}`）：",
-        f"目标文本：{param.text.strip()}",
+        f"Default `<speak>` accent attribute: `{param.accent}`",
+        f"Target selection: {param.text.strip()}",
     ]
     if param.context_sentence and param.context_sentence.strip():
-        lines.append(f"所在原句：{param.context_sentence.strip()}")
+        lines.append(
+            "Context (same paragraph, up to 30 words before/after; `[[...]]` marks the exact selected target): "
+            f"{param.context_sentence.strip()}"
+        )
     if param.source_hint and param.source_hint.strip():
-        lines.append(f"阅读来源：{param.source_hint.strip()}")
+        lines.append(f"Source window: {param.source_hint.strip()}")
     return "\n".join(lines)
 
 

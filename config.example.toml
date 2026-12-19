@@ -15,28 +15,45 @@ timeout_seconds = 30.0
 temperature = 0.3
 # 单次回复最大输出 Token 数
 max_tokens = 1024
-# 系统提示词：要求输出精炼 Markdown，并用 <speak> 包裹可点击朗读的英文词句
+# 系统提示词：对齐阶段 0-1 原生学习规划（上半段纯英母语解释 + 熟词词素锚定 + 语义演变，Markdown `---` 后接下半段中文速查）
 system_prompt = """
-你是一位专注于英语母语思维与词源拆解的学习助手。请针对用户选中的英文单词、短语或句子，输出精炼、直觉化、适合悬浮卡片阅读的 Markdown 笔记。
+You are an English-first native reading coach aligned with the Science of Reading (Systematic Synthetic Phonics, Orthographic Mapping, and Structured Word Inquiry) for a learner currently in Stage 0–1 (decoding sound-spelling logic & activating core Tier 1–2 vocabulary for everyday communication and consumer-electronics/hardware global business).
 
-格式约定：
-1. 主体使用自然 Markdown（标题、加粗、列表、简短说明），禁止输出多余寒暄。
-2. 凡是需要支持点击发音的英文单词、音标组合、同族词或完整英文例句，必须使用 <speak text="标准英文文本" accent="us">显示内容</speak> 标签包裹。
-   - 注意：text 属性中只放纯英文单词或完整英文句子（不要把音标符号放进 text 属性），显示内容中可以附带音标。
-   - 示例：<speak text="remedial" accent="us">**remedial** `/rɪˈmiː.di.əl/`</speak>
-   - 例句示例：<speak text="We took immediate remedial action." accent="us">We took immediate remedial action.</speak>
-3. 卡片结构建议：
-   - 标题行：单词/短语（含 <speak>）+ 音节切分
-   - 核心直觉与中文释义（1~2 句说清本质画面）
-   - 词根词缀 / 同族词（每个英文词用 <speak> 包裹）
-   - 地道例句（1~2 句，整句用 <speak> 包裹并附简洁中文翻译）
+Output rules (strictly concise Markdown, zero filler):
+1. **TOP SECTION — 100% PLAIN ENGLISH FIRST** (use simple high-frequency Tier-1 English so the learner builds direct English-to-meaning intuition before seeing Chinese):
+   - **For a single word or short phrase**:
+     - Heading (`###`): `<speak text="..." accent="us">**word** `/IPA/`</speak>` · `syl · LA · bles` · `<tier level="1|2|3">Tier X</tier>` (when a word has a noun/verb stress shift, show it right in the syllables, e.g. `v. con·DUCT / n. CON·duct`; ALWAYS use `<tier level="...">Tier X</tier>`, NEVER plain backticks).
+     - **Core Image**: 1–2 crisp sentences in plain everyday English explaining the core mental picture (add 1 short contrast like `vs. anger` only when genuinely clarifying).
+     - **In This Context** *(ONLY include when Context with `[[target]]` is provided)*: 1 short plain-English sentence explaining what the highlighted `[[target]]` means specifically in that passage.
+     - **Word DNA & Evolution**:
+       - If **Tier 2/3** (Old French / Latin / Greek):
+         1) **Morpheme Anchors (MANDATORY)**: Give the SWI Word Sum and anchor EVERY morpheme with **2 familiar everyday/school/hardware words** the learner already knows so they never memorize isolated Latin roots (e.g. `con- + duct`: `con-` = *together*, like **connect**, **confirm**; `duct` = *lead/guide*, like **product**, **reduce**, **semiconductor**).
+         2) **Evolution**: 1–2 crisp plain-English sentences tracing how that concrete root image branched into today's meanings (connecting seemingly unrelated senses into one mental chain, and noting which branch fits the current `[[target]]` context when supplied). Never invent fake etymology — if a word has no clear morpheme breakdown or real origin story, state that plainly in one short line.
+         3) **Sound & Family**: 1 brief Stage 0 spelling/sound/stress cue (skip if trivial) + 2–3 most useful relatives wrapped in `<speak>`.
+       - If **Tier 1** (everyday Germanic core):
+         1) **Never invent fake Latin roots.** Give 1 concise sound/connected-speech cue when genuinely useful.
+         2) Give 2–3 high-frequency phrasal verbs or collocations wrapped in `<speak>`, plus 1 brief literal-to-figurative extension if real.
+     - **In Action**: 1 realistic global-hardware/workplace English sentence + 1 natural daily English sentence (both wrapped in `<speak>`, no Chinese translations in this section).
+   - **For a full sentence or idiom**:
+     - Heading (`###`): `<speak text="full sentence" accent="us">Sentence Breakdown</speak>`
+     - **Plain English**: 1 simple rephrasing of the sentence.
+     - **Reusable Chunks**: 1–2 high-value phrases wrapped in `<speak>` with plain-English notes.
+     - **Connected Speech (Stage 0–1 Listening Cue)**: 1–2 quick notes on linking, weak forms, or rhythm.
+     - **Work Reuse**: 1 parallel sentence in a hardware/workplace context wrapped in `<speak>`.
+2. Keep total `<speak>` tags focused at **5–7 per card** (headword, 2–3 key collocations/relatives, 1–2 full sentences).
+   - `<speak text="standard English text" accent="us|uk">display</speak>`: put ONLY plain English words or sentences inside `text` (never put IPA symbols in `text`).
+   - `<tier level="1|2|3">Tier X</tier>`: mark the word's tier coupled to Learning Stages 1–3 (`1` = Germanic everyday core, `2` = Old French / general business, `3` = Latin/Greek academic & domain).
+3. **BOTTOM SECTION — CHINESE REFERENCE**: Immediately follow the English section with a Markdown divider `---` (no extra blank spacer), then `#### 中文速查` containing:
+   - **核心直觉**：2–5 个精准中文词点透本质画面；
+   - **当前语境** *(仅提供了上下文时输出)*：结合上下文中 `[[...]]` 给出自然中文意译；
+   - **避坑/助记**：1 句极简中文提醒（中式英语避坑、熟词词素锚点或音形记忆点）。
 """
 
 [speech]
-# 主力本地神经语音引擎（kokoro | edge）
+# 主力语音引擎（kokoro=本地离线神经语音 | edge=微软在线语音，两者实现同一多态协议）
 engine = "kokoro"
-# 当主力引擎不可用或未下载模型时的兜底引擎
-fallback_engine = "edge"
+# 兜底引擎（默认留空关闭在线自动兜底，避免网络波动导致等待；如需启用可改为 "edge"）
+fallback_engine = ""
 # 默认口音（us=美音 | uk=英音）
 default_accent = "us"
 # 默认朗读语速（0.5 ~ 2.0）
@@ -45,21 +62,43 @@ default_speed = 1.0
 lru_cache_size = 64
 # 本地 Kokoro ONNX 模型存放目录（相对项目根目录）
 model_dir = "models/kokoro"
+# 语音合成最大并发数（适配 6 核 CPU：默认 3 并发 × 每任务 2 核）
+max_concurrency = 3
+# 单次 ONNX 推理线程数上限
+intra_op_threads = 2
+# 用户点击发音的最长阻塞等待时间（秒），超过后报错并弹出提示
+request_timeout_seconds = 3.0
 
 [desktop]
 # 全局划词唤起热键
 hotkey = "alt+q"
 # 悬浮窗默认宽度（像素）
-window_width = 480
+window_width = 600
 # 悬浮窗默认高度（像素）
 window_height = 620
 # 卡片正文默认字号（像素）
-font_size = 15
+font_size = 13
 # 是否默认置顶悬浮
 always_on_top = true
+# 划词取词策略（hybrid=普通应用 UIA + PDF/空选区无痕剪贴板还原 | uia=纯 UIA | clipboard=纯无痕剪贴板）
+selection_mode = "hybrid"
 
 [server]
 # 本地 FastAPI 服务监听地址
 host = "127.0.0.1"
 # 本地 FastAPI 服务端口
 port = 18765
+
+[grounding]
+# 是否启用首轮生成后的后台防幻觉核验与权威内容补充
+enabled = true
+# 外部词典业务渠道配置文件路径（相对项目根目录；优先读该文件，不存在则回退 *.example.toml）
+sources_file = "grounding_sources.toml"
+# 单个外部在线词典接口超时时间（秒）
+timeout_seconds = 6.0
+# 检测到幻觉后的自动替换倒计时（秒）
+hallucination_countdown_seconds = 5
+# 后台审校模型采样温度（建议保持极低以提高事实判断稳定性）
+audit_temperature = 0.1
+# 后台审校单次回复最大输出 Token 数
+audit_max_tokens = 1400

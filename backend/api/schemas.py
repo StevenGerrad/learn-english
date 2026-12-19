@@ -18,6 +18,19 @@ class LookupRequest(BaseModel):
     accent: str = "us"
 
 
+class LookupAuditRequest(BaseModel):
+    """首轮生成完成后的后台防幻觉核验与内容补充请求体。"""
+
+    #: 用户选中的原始英文单词或词组
+    text: str = Field(..., min_length=1)
+    #: 首轮流式生成的完整 Markdown 学习卡片正文
+    draft_markdown: str = Field(..., min_length=1)
+    #: 选中文本所在的上下文原句（可选）
+    context_sentence: str | None = None
+    #: 默认朗读口音（``us`` 或 ``uk``）
+    accent: str = "us"
+
+
 class SpeakRequest(BaseModel):
     """语音合成接口请求体。"""
 
@@ -57,5 +70,15 @@ class FrontendConfigResponse(BaseModel):
     default_accent: str
     #: 当前配置的全局划词热键
     hotkey: str
+    #: 全局热键是否已成功注册并处于监听状态
+    hotkey_active: bool = True
+    #: 全局热键注册失败时的具体原因说明
+    hotkey_error: str | None = None
+    #: 后端统一注册的自定义 Markdown 扩展标签列表
+    supported_tags: list[str] = Field(default_factory=lambda: ["speak", "tier"])
     #: 是否已配置有效的 DeepSeek API 密钥
     api_key_configured: bool
+    #: 是否开启后台防幻觉核验与权威内容补充
+    grounding_enabled: bool = True
+    #: 检测到幻觉后的自动替换倒计时秒数
+    hallucination_countdown_seconds: int = 5

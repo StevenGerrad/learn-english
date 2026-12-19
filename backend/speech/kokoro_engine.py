@@ -16,6 +16,13 @@ from backend.speech.dto.speech_service_dto import SpeakParam, SpeechAudioResult
 
 _LOGGER = get_logger(__name__)
 
+#: 支持自动识别的 Kokoro ONNX 模型文件名（按默认优先级排列）
+_MODEL_CANDIDATES = (
+    "kokoro-v1.0.onnx",
+    "kokoro-v1.0.int8.onnx",
+    "kokoro-v1.0.fp16.onnx",
+)
+
 #: 口音到 Kokoro 预置音色的默认映射
 _ACCENT_VOICE_MAP = {
     "us": "af_heart",
@@ -56,13 +63,16 @@ def encode_pcm_to_wav(samples: Sequence[float], sample_rate: int = 24000) -> byt
 class KokoroSpeechEngine:
     """本地 Kokoro-ONNX 语音合成引擎适配器，实现 :class:`SpeechEngine` 协议。"""
 
-    def __init__(self, model_dir: Path) -> None:
+    def __init__(self, model_dir: Path, *, intra_op_threads: int = 2) -> None:
         """初始化 Kokoro 本地语音引擎。
 
         :param model_dir: 存放 ``kokoro-v1.0.onnx`` 与 ``voices-v1.0.bin`` 的目录路径。
+        :param intra_op_threads: 单次 ONNX 推理允许使用的 CPU 线程数上限。
         """
         #: Kokoro 模型权重目录路径
         self._model_dir = model_dir
+        #: 单次 ONNX 推理线程数上限（适配多并发预热不抢爆核心）
+        self._intra_op_threads = max(1, intra_op_threads)
         #: 延迟加载的 Kokoro 推理实例
         self._kokoro: Any = None
         #: 保护懒加载模型初始化的线程锁
@@ -89,14 +99,18 @@ class KokoroSpeechEngine:
             if self._kokoro is not None:
                 return self._kokoro
 
-            model_path = self._model_dir / "kokoro-v1.0.onnx"
+            model_path = next(
+                (self._model_dir / name for name in _MODEL_CANDIDATES if (self._model_dir / name).is_file()),
+                self._model_dir / _MODEL_CANDIDATES[0],
+            )
             voices_path = self._model_dir / "voices-v1.0.bin"
             if not model_path.exists() or not voices_path.exists():
                 raise ExternalServiceError(
-                    f"Kokoro 本地模型文件缺失，请确认 {model_path} 与 {voices_path} 存在。"
+                    f"Kokoro 本地模型文件缺失，请确认 {self._model_dir} 下存在模型文件与 voices-v1.0.bin。"
                 )
 
             try:
+                import onnxruntime as ort
                 from kokoro_onnx import Kokoro
             except ImportError as exc:
                 raise ExternalServiceError(
@@ -104,11 +118,23 @@ class KokoroSpeechEngine:
                 ) from exc
 
             try:
-                self._kokoro = Kokoro(str(model_path), str(voices_path))
+                sess_options = ort.SessionOptions()
+                sess_options.intra_op_num_threads = self._intra_op_threads
+                sess_options.inter_op_num_threads = 1
+                session = ort.InferenceSession(
+                    str(model_path),
+                    sess_options=sess_options,
+                    providers=["CPUExecutionProvider"],
+                )
+                self._kokoro = Kokoro.from_session(session, str(voices_path))
             except Exception as exc:
                 raise ExternalServiceError(f"加载 Kokoro 模型失败: {exc}") from exc
 
-            _LOGGER.info("已加载本地 Kokoro-ONNX 模型: dir=%s", self._model_dir)
+            _LOGGER.info(
+                "已加载本地 Kokoro-ONNX 模型: dir=%s, intra_op_threads=%d",
+                self._model_dir,
+                self._intra_op_threads,
+            )
             return self._kokoro
 
     def synthesize(

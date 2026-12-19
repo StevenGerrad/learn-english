@@ -15,7 +15,7 @@ from backend.common.config import (
     SpeechConfig,
 )
 from backend.common.errors import ConfigError, ExternalServiceError
-from backend.lookup.deepseek_lookup_service import DeepSeekLookupService
+from backend.lookup.deepseek_lookup_service import DeepSeekLookupService, _build_user_prompt
 from backend.lookup.dto.lookup_service_dto import LookupParam
 
 
@@ -98,6 +98,20 @@ class TestDeepSeekLookupService(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ExternalServiceError):
             async for _ in service.stream_lookup(LookupParam(text="remedial")):
                 pass
+
+    def test_build_user_prompt_includes_marked_context(self) -> None:
+        """测试存在同段前后语境时用户提示词包含 ``[[目标词]]`` 语境与来源提示。"""
+        prompt = _build_user_prompt(
+            LookupParam(
+                text="frustration",
+                context_sentence="Learners feel [[frustration]] with silent letters.",
+                source_hint="Logic_of_English.pdf",
+                accent="us",
+            )
+        )
+        self.assertIn("Target selection: frustration", prompt)
+        self.assertIn("[[frustration]]", prompt)
+        self.assertIn("Logic_of_English.pdf", prompt)
 
 
 if __name__ == "__main__":

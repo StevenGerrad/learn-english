@@ -107,11 +107,11 @@ learn-english/
 - **例句**：<speak text="We took immediate remedial action." accent="us">We took immediate remedial action.</speak>
 ```
 
-约定规则：
+约定规则（由 [tag_protocol.py](file:///f:/research/study/learn-english/backend/common/tag_protocol.py) 作为单一事实来源统一维护）：
 - `text` 属性必须为标准英文单词或完整英文句子（供 TTS 引擎朗读），**不可**将音标符号放入 `text`。
 - `accent` 属性可选值：`us`（默认）或 `uk`。
-- 前端通过 `react-markdown` + `rehype-raw` 将 `<speak>` 映射为自定义 React 组件 `SpeakTag`；流式生成过程中，对末尾尚未闭合的 `<speak ...` 片段做安全截断缓冲，避免 UI 闪烁。
-- 未来如需扩展 `<morpheme>`、`<quiz>` 等交互能力，只需在提示词中增加标签说明并在前端注册对应组件即可。
+- 提示词模板、后端流式预热扫描器 `SpeakTagExtractor`、`/api/config` 下发的 `supported_tags` 与前端 `CardViewer` 均从该契约对齐。
+- 未来如需扩展 `<morpheme>`、`<quiz>` 等交互能力，只需在 `tag_protocol.py` 注册并在前端映射同名 React 组件即可。
 
 ### 5.2 服务契约（Python `typing.Protocol`）
 

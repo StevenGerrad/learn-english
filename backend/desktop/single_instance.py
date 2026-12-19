@@ -1,9 +1,19 @@
-"""Windows 单实例互斥锁与无终端提示弹窗工具模块。"""
+"""Windows 单实例互斥锁、内核命名退出事件与按唯一命令行标识清理旧实例工具。"""
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 import ctypes
 from ctypes import wintypes
+import json
+import os
+import re
+import subprocess
+import threading
+
+from backend.common.logging import get_logger
+
+_LOGGER = get_logger(__name__)
 
 #: Win32 互斥体已存在错误码
 _ERROR_ALREADY_EXISTS = 183
@@ -12,11 +22,47 @@ _MB_OK = 0x00000000
 _MB_ICONERROR = 0x00000010
 _MB_ICONINFORMATION = 0x00000040
 
+#: Win32 进程与内核事件常量
+_PROCESS_TERMINATE = 0x0001
+_SYNCHRONIZE = 0x00100000
+_EVENT_MODIFY_STATE = 0x0002
+_INFINITE = 0xFFFFFFFF
+_WAIT_OBJECT_0 = 0x00000000
+
+# 显式声明 64 位安全的 Win32 HANDLE 返回值与参数类型，防止 64 位句柄被截断
+_WIN_KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_WIN_KERNEL32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+_WIN_KERNEL32.CreateMutexW.restype = wintypes.HANDLE
+
+_WIN_KERNEL32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+_WIN_KERNEL32.CreateEventW.restype = wintypes.HANDLE
+
+_WIN_KERNEL32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+_WIN_KERNEL32.OpenEventW.restype = wintypes.HANDLE
+
+_WIN_KERNEL32.SetEvent.argtypes = [wintypes.HANDLE]
+_WIN_KERNEL32.SetEvent.restype = wintypes.BOOL
+
+_WIN_KERNEL32.ResetEvent.argtypes = [wintypes.HANDLE]
+_WIN_KERNEL32.ResetEvent.restype = wintypes.BOOL
+
+_WIN_KERNEL32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+_WIN_KERNEL32.WaitForSingleObject.restype = wintypes.DWORD
+
+_WIN_KERNEL32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+_WIN_KERNEL32.OpenProcess.restype = wintypes.HANDLE
+
+_WIN_KERNEL32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+_WIN_KERNEL32.TerminateProcess.restype = wintypes.BOOL
+
+_WIN_KERNEL32.CloseHandle.argtypes = [wintypes.HANDLE]
+_WIN_KERNEL32.CloseHandle.restype = wintypes.BOOL
+
 
 def show_info_dialog(title: str, message: str, *, is_error: bool = False) -> None:
     """使用 Win32 ``MessageBoxW`` 弹出图形化提示框。
 
-    适用于通过 ``pythonw.exe`` 无控制台后台启动时向用户报告重复启动或异常信息。
+    适用于通过 ``pythonw.exe`` 无控制台后台启动时向用户报告异常信息。
 
     :param title: 弹窗标题。
     :param message: 弹窗正文内容。
@@ -26,10 +72,194 @@ def show_info_dialog(title: str, message: str, *, is_error: bool = False) -> Non
     ctypes.windll.user32.MessageBoxW(None, message, title, flags)
 
 
+def signal_existing_instance_shutdown(
+    event_name: str = "Local\\learn-english-shutdown-event",
+) -> bool:
+    """向正在运行的旧实例发送内核命名事件信号，请求其优雅注销热键与托盘并退出。
+
+    :param event_name: Windows 内核命名事件名称。
+    :returns: 成功触发事件返回 ``True``；旧实例未监听该事件时返回 ``False``。
+    """
+    handle = _WIN_KERNEL32.OpenEventW(_EVENT_MODIFY_STATE, False, event_name)
+    if not handle:
+        return False
+    try:
+        return bool(_WIN_KERNEL32.SetEvent(handle))
+    finally:
+        _WIN_KERNEL32.CloseHandle(handle)
+
+
+def filter_matching_pids(
+    process_rows: Sequence[tuple[int, str]],
+    app_id: str,
+    exclude_pids: set[int],
+) -> list[int]:
+    """从进程列表中筛选携带指定 ``--app-id`` 唯一标识的目标 PID。
+
+    精确匹配 ``--app-id <app_id>`` 或 ``--app-id=<app_id>``，并严格排除当前进程及其父进程，
+    避免误伤同一台机器上运行的其他 Python 项目（如 ``avatar-agent``）。
+
+    :param process_rows: 由 ``(进程 PID, 命令行字符串)`` 组成的列表。
+    :param app_id: 唯一应用标识名称（例如 ``"learn-english"``）。
+    :param exclude_pids: 需要排除的 PID 集合（如当前进程与父壳进程）。
+    :returns: 匹配到的待清理进程 PID 列表。
+    """
+    pattern = re.compile(rf"--app-id(?:=|\s+){re.escape(app_id)}(?:\s|$)")
+    matched: list[int] = []
+    for pid, cmdline in process_rows:
+        if pid <= 0 or pid in exclude_pids or not cmdline:
+            continue
+        if pattern.search(cmdline):
+            matched.append(pid)
+    return matched
+
+
+def _query_python_processes() -> list[tuple[int, str]]:
+    """无弹窗查询本机所有 ``pythonw.exe`` 与 ``python.exe`` 进程的 PID 及命令行。
+
+    :returns: 由 ``(ProcessId, CommandLine)`` 组成的列表；查询失败时返回空列表。
+    """
+    ps_script = (
+        "Get-CimInstance Win32_Process -Filter \"Name='pythonw.exe' OR Name='python.exe'\" "
+        "| Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress"
+    )
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        completed = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            creationflags=creation_flags,
+        )
+    except Exception:
+        _LOGGER.debug("枚举本机 Python 进程失败", exc_info=True)
+        return []
+
+    raw = completed.stdout.strip()
+    if not raw:
+        return []
+
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+
+    items = parsed if isinstance(parsed, list) else [parsed]
+    rows: list[tuple[int, str]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        pid = item.get("ProcessId")
+        cmdline = item.get("CommandLine") or ""
+        if isinstance(pid, int):
+            rows.append((pid, str(cmdline)))
+    return rows
+
+
+def terminate_instances_by_app_id(
+    app_id: str,
+    *,
+    exclude_pids: set[int] | None = None,
+    timeout_seconds: float = 2.0,
+) -> int:
+    """按唯一命令行标识 ``--app-id`` 强制结束无响应的旧实例。
+
+    :param app_id: 唯一应用标识名称。
+    :param exclude_pids: 需要排除的 PID 集合；默认自动排除当前进程与父进程。
+    :param timeout_seconds: 等待每个被终止进程退出的最长秒数。
+    :returns: 成功终止的旧进程数量。
+    """
+    resolved_excludes = (
+        set(exclude_pids)
+        if exclude_pids is not None
+        else {os.getpid(), os.getppid()}
+    )
+    rows = _query_python_processes()
+    target_pids = filter_matching_pids(rows, app_id, resolved_excludes)
+    if not target_pids:
+        return 0
+
+    wait_ms = max(100, int(timeout_seconds * 1000))
+    terminated_count = 0
+
+    for pid in target_pids:
+        handle = _WIN_KERNEL32.OpenProcess(_PROCESS_TERMINATE | _SYNCHRONIZE, False, pid)
+        if not handle:
+            continue
+        try:
+            if _WIN_KERNEL32.TerminateProcess(handle, 0):
+                _WIN_KERNEL32.WaitForSingleObject(handle, wait_ms)
+                terminated_count += 1
+        finally:
+            _WIN_KERNEL32.CloseHandle(handle)
+
+    return terminated_count
+
+
+class ShutdownEventListener:
+    """监听 Win32 内核命名退出事件，实现零 PID 文件的优雅重启。"""
+
+    def __init__(self, event_name: str = "Local\\learn-english-shutdown-event") -> None:
+        """初始化命名退出事件监听器。
+
+        :param event_name: Windows 内核命名事件名称。
+        """
+        #: 内核命名事件名称
+        self._event_name = event_name
+        #: 内核事件句柄
+        self._handle: wintypes.HANDLE | None = None
+        #: 后台等待线程
+        self._thread: threading.Thread | None = None
+        #: 是否由本进程主动停止监听
+        self._stopping = False
+
+    def start(self, on_shutdown: Callable[[], None]) -> None:
+        """创建命名事件并在后台守护线程等待外部重启信号。
+
+        :param on_shutdown: 收到外部退出信号时触发的回调（通常为 ``DesktopApp._shutdown``）。
+        """
+        if self._handle is not None:
+            return
+
+        handle = _WIN_KERNEL32.CreateEventW(None, True, False, self._event_name)
+        if not handle:
+            return
+        # 清理可能残留的旧触发态，确保仅响应后续的新重启信号
+        _WIN_KERNEL32.ResetEvent(handle)
+        self._handle = handle
+        self._stopping = False
+
+        def _wait_loop() -> None:
+            """阻塞等待内核退出事件被外部进程激活。"""
+            res = _WIN_KERNEL32.WaitForSingleObject(handle, _INFINITE)
+            if res == _WAIT_OBJECT_0 and not self._stopping:
+                _LOGGER.info("收到新实例重启信号，正在优雅退出旧实例")
+                on_shutdown()
+
+        self._thread = threading.Thread(
+            target=_wait_loop,
+            name="learn-english-shutdown-wait",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        """停止监听并释放内核事件句柄。"""
+        self._stopping = True
+        if self._handle is not None:
+            # 唤醒阻塞在 WaitForSingleObject 的等待线程后再关闭句柄
+            _WIN_KERNEL32.SetEvent(self._handle)
+            if self._thread is not None and self._thread.is_alive():
+                self._thread.join(timeout=1.0)
+            _WIN_KERNEL32.CloseHandle(self._handle)
+            self._handle = None
+
+
 class SingleInstanceGuard:
     """基于 Win32 命名互斥体的单实例保护器。
 
-    防止用户重复双击启动多个后台进程导致端口或全局热键冲突。
+    保证同一台机器上同一时间绝不会运行两个 ``learn-english`` 后台实例。
     """
 
     def __init__(self, mutex_name: str = "Local\\learn-english-desktop-singleton") -> None:
@@ -50,17 +280,16 @@ class SingleInstanceGuard:
         if self._handle is not None:
             return True
 
-        kernel32 = ctypes.windll.kernel32
-        kernel32.SetLastError(0)
-        handle = kernel32.CreateMutexW(None, False, self._mutex_name)
-        last_error = kernel32.GetLastError()
+        ctypes.set_last_error(0)
+        handle = _WIN_KERNEL32.CreateMutexW(None, False, self._mutex_name)
+        last_error = ctypes.get_last_error()
 
         if not handle:
             return False
 
         # 若互斥体在本次调用前已存在，则说明已有后台实例正在运行
         if last_error == _ERROR_ALREADY_EXISTS:
-            kernel32.CloseHandle(handle)
+            _WIN_KERNEL32.CloseHandle(handle)
             return False
 
         self._handle = handle
@@ -69,7 +298,7 @@ class SingleInstanceGuard:
     def release(self) -> None:
         """释放已持有的互斥体句柄。"""
         if self._handle is not None:
-            ctypes.windll.kernel32.CloseHandle(self._handle)
+            _WIN_KERNEL32.CloseHandle(self._handle)
             self._handle = None
 
     def __enter__(self) -> bool:

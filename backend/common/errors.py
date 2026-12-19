@@ -21,3 +21,7 @@ class ValidationError(LearnEnglishError):
 
 class ExternalServiceError(LearnEnglishError):
     """外部能力（如大模型 API 或语音合成引擎）调用失败时抛出的异常。"""
+
+
+class SpeechTimeoutError(ExternalServiceError):
+    """语音合成等待超时时抛出的异常。"""
