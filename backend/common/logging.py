@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import contextvars
 import logging
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+import sys
 import uuid
 
 #: 当前上下文中的链路追踪标识，未设置时默认为短横线占位
@@ -70,20 +73,45 @@ def reset_trace_id(token: contextvars.Token[str]) -> None:
     _TRACE_ID_VAR.reset(token)
 
 
-def setup_logging(level: str = "INFO") -> None:
-    """初始化根日志记录器的格式、级别与链路追踪过滤器。
+def setup_logging(level: str = "INFO", *, log_file: Path | None = None) -> None:
+    """初始化根日志记录器的格式、级别、文件轮转处理器与链路追踪过滤器。
+
+    在 ``pythonw.exe`` 无控制台模式下 ``sys.stderr`` 为 ``None``，此时跳过标准流
+    处理器，避免写入无效流并依赖 ``log_file`` 保留运行日志。
 
     :param level: 日志级别名称，例如 ``"DEBUG"``、``"INFO"``、``"WARNING"``。
+    :param log_file: 可选日志文件路径；指定时自动创建父目录并挂载轮转文件处理器。
     """
     numeric_level = getattr(logging, level.upper(), logging.INFO)
     root_logger = logging.getLogger()
     root_logger.setLevel(numeric_level)
+    formatter = logging.Formatter(_DEFAULT_LOG_FORMAT)
 
-    # 避免重复挂载处理器导致单条日志被输出多次
-    if not root_logger.handlers:
-        handler = logging.StreamHandler()
-        handler.setFormatter(logging.Formatter(_DEFAULT_LOG_FORMAT))
-        root_logger.addHandler(handler)
+    # 仅在存在有效 stderr 时挂载终端输出处理器
+    if sys.stderr is not None and not any(
+        type(handler) is logging.StreamHandler for handler in root_logger.handlers
+    ):
+        stream_handler = logging.StreamHandler()
+        stream_handler.setFormatter(formatter)
+        root_logger.addHandler(stream_handler)
+
+    if log_file is not None:
+        resolved_log = str(log_file.resolve())
+        already_attached = any(
+            isinstance(handler, RotatingFileHandler)
+            and getattr(handler, "baseFilename", None) == resolved_log
+            for handler in root_logger.handlers
+        )
+        if not already_attached:
+            log_file.parent.mkdir(parents=True, exist_ok=True)
+            file_handler = RotatingFileHandler(
+                resolved_log,
+                maxBytes=2 * 1024 * 1024,
+                backupCount=3,
+                encoding="utf-8",
+            )
+            file_handler.setFormatter(formatter)
+            root_logger.addHandler(file_handler)
 
     for handler in root_logger.handlers:
         if not any(isinstance(flt, TraceIdFilter) for flt in handler.filters):

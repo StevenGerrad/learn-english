@@ -1,6 +1,6 @@
 # learn-english 本地偏好配置模板
 # 如需自定义，请将本文件复制为 config.toml（已被 .gitignore 排除）后修改。
-# 敏感密钥（如 DEEPSEEK_API_KEY）请勿写入本文件，统一存放在 vocab_key 中。
+# 敏感密钥（如 DEEPSEEK_API_KEY、OPENAI_API_KEY 等）请勿写入本文件，统一存放在项目根目录 .env 中。
 
 [llm]
 # 模型提供方标识，一期默认使用 deepseek

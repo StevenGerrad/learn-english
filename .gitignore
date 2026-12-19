@@ -1,7 +1,9 @@
 # 个人学习资料与版权书籍（严禁入库）
 data/
 
-# 敏感密钥文件（仅提交脱敏模板 vocab_key.example）
+# 敏感密钥文件（仅提交脱敏模板 .env.example / vocab_key.example）
+*.env
+!.env.example
 vocab_key
 vocab_key.*
 !vocab_key.example

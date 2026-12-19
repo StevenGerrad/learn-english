@@ -1,12 +1,12 @@
-"""项目配置与敏感密钥加载模块。
+"""项目配置与多密钥 ``.env`` 加载模块。
 
 将非敏感用户偏好（``config.toml`` / ``config.example.toml``）与敏感密钥
-（``vocab_key`` / 环境变量）彻底分离，并在加载阶段完成边界校验。
+（``.env`` / 环境变量，兼容旧版 ``vocab_key``）彻底分离，并在加载阶段完成边界校验。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import tomllib
@@ -29,7 +29,7 @@ _VALID_ACCENTS = {"us", "uk"}
 class LlmConfig:
     """大模型推理相关配置。"""
 
-    #: 模型提供方标识（当前默认 ``deepseek``）
+    #: 模型提供方标识（用于拼装 ``<PROVIDER>_API_KEY``，默认 ``deepseek``）
     provider: str = "deepseek"
     #: OpenAI 兼容接口基础地址
     base_url: str = "https://api.deepseek.com"
@@ -103,40 +103,72 @@ class AppConfig:
     desktop: DesktopConfig
     #: 本地服务配置节
     server: ServerConfig
-    #: DeepSeek API 密钥（仅来自 ``vocab_key`` 或环境变量，未配置时为空字符串）
-    deepseek_api_key: str = ""
+    #: 从项目根目录 ``.env``（及可选 ``vocab_key``）加载的全部私有密钥映射
+    secrets: dict[str, str] = field(default_factory=dict)
+
+    def get_secret(self, key_name: str) -> str:
+        """按标准优先级解析指定名称的访问密钥。
+
+        非空系统环境变量优先于项目根目录 ``.env`` 中的配置。
+
+        :param key_name: 密钥环境变量名，例如 ``DEEPSEEK_API_KEY``。
+        :returns: 去除首尾空白后的密钥字符串；未配置时返回空字符串。
+        """
+        env_val = os.environ.get(key_name, "").strip()
+        if env_val:
+            return env_val
+        return self.secrets.get(key_name, "").strip()
+
+    @property
+    def llm_api_key_name(self) -> str:
+        """返回当前 ``llm.provider`` 对应的标准密钥环境变量名。
+
+        :returns: 形如 ``"DEEPSEEK_API_KEY"`` 或 ``"OPENAI_API_KEY"`` 的大写密钥名。
+        """
+        return f"{self.llm.provider.strip().upper()}_API_KEY"
+
+    @property
+    def llm_api_key(self) -> str:
+        """返回当前活跃大模型提供方对应的访问密钥。
+
+        :returns: 解析后的 API Key 字符串；未配置时返回空字符串。
+        """
+        return self.get_secret(self.llm_api_key_name)
 
 
-def load_vocab_keys(key_file: Path) -> dict[str, str]:
-    """解析 ``vocab_key`` 键值对文件。
+def load_env_file(env_file: Path) -> dict[str, str]:
+    """解析 ``.env`` 键值对文件（兼容 UTF-8 BOM）。
 
-    忽略空行与 ``#`` 开头的注释行，并自动去除值两侧成对的单引号或双引号。
+    使用标准库直接解析，无需额外第三方依赖：
+    - 忽略空行与 ``#`` 开头的注释行；
+    - 仅按第一个 ``=`` 拆分，保留密钥值中可能含有的 ``=``；
+    - 自动剥离值两侧成对的单引号或双引号。
 
-    :param key_file: 密钥文件路径。
+    :param env_file: 密钥文件路径（如项目根目录 ``.env``）。
     :returns: 由密钥名称到密钥值的映射字典；文件不存在时返回空字典。
-    :raises ConfigError: 当存在无法解析的非法行（缺少 ``=`` 或键名为空）时抛出。
+    :raises ConfigError: 当存在无法解析的非法行（缺少 ``=`` 或键名为空）或读取失败时抛出。
     """
-    if not key_file.exists():
+    if not env_file.exists():
         return {}
 
     keys: dict[str, str] = {}
     try:
-        content = key_file.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise ConfigError(f"读取密钥文件失败: {key_file}") from exc
+        content = env_file.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        raise ConfigError(f"读取密钥文件失败: {env_file}") from exc
 
     for line_no, raw_line in enumerate(content.splitlines(), start=1):
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
         if "=" not in line:
-            raise ConfigError(f"密钥文件第 {line_no} 行格式无效，缺少 '=' 分隔符。")
+            raise ConfigError(f"密钥文件 {env_file.name} 第 {line_no} 行格式无效，缺少 '=' 分隔符。")
 
         name, value = line.split("=", 1)
         clean_name = name.strip()
         clean_value = value.strip()
         if not clean_name:
-            raise ConfigError(f"密钥文件第 {line_no} 行键名为空。")
+            raise ConfigError(f"密钥文件 {env_file.name} 第 {line_no} 行键名为空。")
 
         # 剥离用户可能习惯性包裹的成对引号
         if len(clean_value) >= 2 and clean_value[0] == clean_value[-1] and clean_value[0] in {'"', "'"}:
@@ -145,6 +177,16 @@ def load_vocab_keys(key_file: Path) -> dict[str, str]:
         keys[clean_name] = clean_value
 
     return keys
+
+
+def load_vocab_keys(key_file: Path) -> dict[str, str]:
+    """兼容旧版 ``vocab_key`` 命名的密钥解析辅助函数。
+
+    :param key_file: 密钥文件路径。
+    :returns: 由密钥名称到密钥值的映射字典。
+    :raises ConfigError: 当格式无效或读取失败时抛出。
+    """
+    return load_env_file(key_file)
 
 
 def _read_toml_data(project_root: Path) -> dict[str, Any]:
@@ -175,23 +217,21 @@ def _read_toml_data(project_root: Path) -> dict[str, Any]:
 
 
 def _validate_config(
-    llm: LlmConfig,
-    speech: SpeechConfig,
-    desktop: DesktopConfig,
-    server: ServerConfig,
-    deepseek_api_key: str,
+    app_config: AppConfig,
+    *,
     require_api_key: bool,
 ) -> None:
-    """校验聚合配置的数值范围与必填项。
+    """校验聚合配置的数值范围与必填密钥。
 
-    :param llm: 大模型配置节。
-    :param speech: 语音合成配置节。
-    :param desktop: 桌面交互配置节。
-    :param server: 本地服务配置节。
-    :param deepseek_api_key: 解析得到的 API 密钥。
-    :param require_api_key: 是否强制要求 ``deepseek_api_key`` 非空。
+    :param app_config: 已组装完成的聚合配置对象。
+    :param require_api_key: 是否强制要求当前活跃提供方的 API Key 非空。
     :raises ConfigError: 当任一字段越界或必填密钥缺失时抛出。
     """
+    llm = app_config.llm
+    speech = app_config.speech
+    desktop = app_config.desktop
+    server = app_config.server
+
     if llm.timeout_seconds <= 0:
         raise ConfigError("llm.timeout_seconds 必须大于 0。")
     if not (0.0 <= llm.temperature <= 2.0):
@@ -214,19 +254,20 @@ def _validate_config(
     if not (1 <= server.port <= 65535):
         raise ConfigError("server.port 必须在 1 到 65535 之间。")
 
-    if require_api_key and not deepseek_api_key.strip():
-        raise ConfigError("未配置 DEEPSEEK_API_KEY，请在 vocab_key 或环境变量中设置。")
+    if require_api_key and not app_config.llm_api_key:
+        key_name = app_config.llm_api_key_name
+        raise ConfigError(f"未配置 {key_name}，请在项目根目录 .env 或环境变量中设置。")
 
 
 def load_app_config(project_root: Path, *, require_api_key: bool = False) -> AppConfig:
-    """加载并校验完整的项目配置与敏感密钥。
+    """加载并校验完整的项目配置与多密钥 ``.env`` 文件。
 
     配置加载优先级：
     1. 偏好配置：``config.toml`` > ``config.example.toml`` > 内置默认值；
-    2. 敏感密钥：``vocab_key`` 中的 ``DEEPSEEK_API_KEY`` > 环境变量 ``DEEPSEEK_API_KEY``。
+    2. 敏感密钥：非空系统环境变量 > ``.env`` > 兼容旧版 ``vocab_key``。
 
     :param project_root: 项目根目录路径。
-    :param require_api_key: 为 ``True`` 时，若未配置有效 API Key 则立即报错。
+    :param require_api_key: 为 ``True`` 时，若当前提供方对应密钥缺失则立即报错。
     :returns: 经过校验的不可变 :class:`AppConfig` 实例。
     :raises ConfigError: 当配置文件格式错误、字段越界或必填密钥缺失时抛出。
     """
@@ -270,23 +311,17 @@ def load_app_config(project_root: Path, *, require_api_key: bool = False) -> App
         port=int(server_raw.get("port", ServerConfig.port)),
     )
 
-    keys = load_vocab_keys(resolved_root / "vocab_key")
-    api_key = keys.get("DEEPSEEK_API_KEY") or os.environ.get("DEEPSEEK_API_KEY", "")
+    # 先加载旧版 vocab_key，再用标准 .env 覆盖，确保 .env 始终拥有更高优先级
+    secrets = load_env_file(resolved_root / "vocab_key")
+    secrets.update(load_env_file(resolved_root / ".env"))
 
-    _validate_config(
-        llm=llm,
-        speech=speech,
-        desktop=desktop,
-        server=server,
-        deepseek_api_key=api_key,
-        require_api_key=require_api_key,
-    )
-
-    return AppConfig(
+    app_config = AppConfig(
         project_root=resolved_root,
         llm=llm,
         speech=speech,
         desktop=desktop,
         server=server,
-        deepseek_api_key=api_key,
+        secrets=secrets,
     )
+    _validate_config(app_config, require_api_key=require_api_key)
+    return app_config

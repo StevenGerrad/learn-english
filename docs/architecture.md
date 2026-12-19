@@ -64,9 +64,9 @@ flowchart TD
 
 ```text
 learn-english/
-├── .gitignore                   # 排除 data/、vocab_key、config.toml、models/ 等
+├── .gitignore                   # 排除 data/、*.env、vocab_key、config.toml、models/ 等
 ├── LICENSE                      # MIT 开源协议
-├── vocab_key.example            # 密钥配置模板（真实密钥存放在 vocab_key）
+├── .env.example                 # 多密钥配置模板（真实密钥存于本地被忽略的 .env）
 ├── config.example.toml          # 非敏感偏好配置模板（本地可覆写为 config.toml）
 ├── docs/
 │   └── architecture.md          # 系统架构文档（本文档）
@@ -119,12 +119,19 @@ learn-english/
 - `SpeechService.synthesize(param: SpeakParam, *, trace_id: str | None = None) -> SpeechAudioResult`
 - `SpeechEngine.synthesize(param: SpeakParam, *, trace_id: str | None = None) -> SpeechAudioResult`
 
+### 5.3 HTTP / SSE 接入层接口
+
+- `GET /api/health`：返回服务状态、模型名、语音引擎与 API Key 就绪状态。
+- `GET /api/config`：返回前端初始化所需的字号、窗口尺寸、默认口音与全局热键。
+- `POST /api/lookup/stream`：SSE 流式输出 `event: chunk` / `event: done` / `event: error`。
+- `POST /api/speech`：合成英文词句语音并返回音频二进制流，附带 `X-Speech-Engine`、`X-Cache-Hit` 与 `X-Trace-Id` 响应头。
+
 ---
 
 ## 6. 配置、密钥隔离与内存 LRU 缓存
 
 1. **配置与密钥分离**：
-   - `vocab_key`（被 `.gitignore` 忽略）：仅存放 `DEEPSEEK_API_KEY` 等敏感密钥；若本地未创建则回退读取环境变量。
+   - `.env`（被 `.gitignore` 中的 `*.env` 排除，兼容旧版 `vocab_key`）：按 `<PROVIDER>_API_KEY` 存放一个或多个敏感密钥；非空系统环境变量优先级高于 `.env`，由 Python 标准库直接解析，零额外依赖。
    - `config.toml`（被 `.gitignore` 忽略）：存放模型名、提示词、TTS 引擎、快捷键、窗口尺寸等非敏感偏好；未创建时自动回退读取 `config.example.toml` 及内置默认值。
 2. **内存 LRU 音频缓存**：
    - `SpeechService` 仅在进程内存中维护一个轻量 LRU 缓存（默认上限 `64` 条，键为 `(text, accent, speed, engine)`）。
