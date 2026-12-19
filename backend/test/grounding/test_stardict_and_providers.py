@@ -233,6 +233,58 @@ class TestStarDictAndProviders(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(word_res.evidences), 1)
         self.assertEqual(len(word_res.failures), 1)
 
+    async def test_composite_grounding_falls_back_to_phrase_content_words(self) -> None:
+        """测试词组整条未命中时，自动剔除虚词并并发检索各核心实词合并为单次核验结果。"""
+        queried_terms: list[str] = []
+
+        class _WordOnlyChannel:
+            """仅收录单个实词、不收录整组搭配的模拟渠道。"""
+
+            @property
+            def source_id(self) -> str:
+                """返回渠道标识。"""
+                return "wiktionary"
+
+            @property
+            def source_name(self) -> str:
+                """返回渠道展示名。"""
+                return "Wiktionary 离线"
+
+            def has_offline_entry(self, term: str) -> bool:
+                """仅单词命中。"""
+                return term.lower() in {"firm", "grasp"}
+
+            async def lookup(
+                self,
+                term: str,
+                *,
+                trace_id: str | None = None,
+            ) -> tuple[GroundingEvidence | None, list[SourceFailure]]:
+                """记录查询词，仅对核心实词返回证据。"""
+                queried_terms.append(term.lower())
+                if term.lower() in {"firm", "grasp"}:
+                    return (
+                        GroundingEvidence(
+                            source_id="wiktionary",
+                            source_name="Wiktionary 离线",
+                            transport="offline",
+                            headword=term.lower(),
+                            pronunciations=(f"/{term.lower()}/",),
+                            etymology=f"etymology of {term.lower()}",
+                            definitions=(f"meaning of {term.lower()}",),
+                            raw_excerpt=term.lower(),
+                        ),
+                        [],
+                    )
+                return None, []
+
+        svc = CompositeGroundingService([_WordOnlyChannel()])
+        res = await svc.gather(GroundingQuery(text="a firm grasp"))
+        self.assertEqual(res.scope, "lexical")
+        self.assertEqual(queried_terms[0], "a firm grasp")
+        self.assertEqual({ev.headword for ev in res.evidences}, {"firm", "grasp"})
+        self.assertEqual(res.failures, ())
+
 
 if __name__ == "__main__":
     unittest.main()

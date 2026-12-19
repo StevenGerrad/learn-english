@@ -58,10 +58,14 @@ def _build_audit_system_prompt() -> str:
         '  "revised_markdown": "complete revised Markdown card (EMPTY string when verdict==verified)"\n'
         "}\n\n"
         "CRITICAL rules when producing `revised_markdown` (for `hallucination` or `enrichable`):\n"
-        "- Preserve the exact card structure: TOP SECTION in plain English (Heading `###` with `<speak>` + syllables + "
-        "`<tier level=\"1|2|3\">Tier X</tier>`, Core Image, optional In This Context, Word DNA & Evolution with "
-        "Morpheme Anchors & Evolution, In Action with 5–7 total `<speak>` tags), followed directly by `---` and "
-        "`#### 中文速查`.\n"
+        "- Preserve the exact card structure: TOP SECTION in plain English (Heading `###` with `<speak>` + `<tier level=\"1|2|3\">Tier X</tier>`; "
+        "for single words: Core Image, optional In This Context, Word DNA & Evolution with one bullet per morpheme anchor / collocation / family word "
+        "and a 2–4 step numbered ordered list `1.` `2.` `3.` for multi-stage Evolution; "
+        "for 2–5 word phrases: Whole-Phrase Image, optional In This Context, Key Words Breakdown with one bullet per core content word including `<speak>`, `<tier>`, core image & morpheme/origin cue, "
+        "optional 2-step numbered Evolution; and In Action with one bullet per example sentence and 5–7 total `<speak>` tags), followed directly by `---` "
+        "and `#### 中文速查` (include **拆词速记** for phrases).\n"
+        "- When `dictionary_evidence` contains component-word entries for a multi-word phrase (e.g. both `firm` and `grasp` for `firm grasp`), "
+        "verify EVERY component word's IPA, morpheme/etymology, and meaning as one unified audit.\n"
         "- Ground every etymology, IPA, and sense strictly in `dictionary_evidence`.\n\n"
         f"{render_prompt_tag_rules()}"
     )
@@ -193,7 +197,7 @@ class DeepSeekCardAuditService:
                 f"未配置 {self._config.llm_api_key_name}，无法执行后台防幻觉核验。"
             )
 
-        sources_used = tuple(ev.source_name for ev in param.evidences)
+        sources_used = tuple(dict.fromkeys(ev.source_name for ev in param.evidences))
         user_lines = [
             f"Target text: {param.text.strip()}",
             f"Default accent: {param.accent}",
@@ -259,10 +263,20 @@ class DeepSeekCardAuditService:
             sources_used=sources_used,
             trace_id=tid,
         )
-        _LOGGER.info(
-            "后台防幻觉核验完成: trace=%s, verdict=%s, summary=%s",
-            tid,
-            result.verdict,
-            result.summary,
-        )
+        if result.revised_markdown:
+            _LOGGER.info(
+                "后台防幻觉核验完成: trace=%s, verdict=%s, summary=%s\n"
+                "--- AUDIT_REVISED_START ---\n%s\n--- AUDIT_REVISED_END ---",
+                tid,
+                result.verdict,
+                result.summary,
+                result.revised_markdown,
+            )
+        else:
+            _LOGGER.info(
+                "后台防幻觉核验完成: trace=%s, verdict=%s, summary=%s",
+                tid,
+                result.verdict,
+                result.summary,
+            )
         return result

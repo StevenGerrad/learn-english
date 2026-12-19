@@ -371,7 +371,8 @@ def create_app(
                     )
                     return
 
-                sources_used = [ev.source_name for ev in grounding_result.evidences]
+                # 按出现顺序去重来源名称，避免词组分词检索出多个实词时重复展示同一词典名
+                sources_used = list(dict.fromkeys(ev.source_name for ev in grounding_result.evidences))
                 yield _format_sse_event(
                     "progress",
                     {

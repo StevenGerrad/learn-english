@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import unittest
 
-from backend.grounding.scope_classifier import classify_lookup_scope, normalize_lookup_term
+from backend.grounding.scope_classifier import (
+    classify_lookup_scope,
+    extract_phrase_content_words,
+    normalize_lookup_term,
+)
 
 
 class TestScopeClassifier(unittest.TestCase):
@@ -53,6 +57,15 @@ class TestScopeClassifier(unittest.TestCase):
         """测试查询词规范化会剥离首尾噪声标点并统一弯撇号。"""
         self.assertEqual(normalize_lookup_term("  “conduct.” "), "conduct")
         self.assertEqual(normalize_lookup_term("one’s teeth"), "one's teeth")
+
+    def test_extract_phrase_content_words_filters_stopwords_and_caps_count(self) -> None:
+        """测试词组分词提取会剔除虚词并按顺序最多保留 3 个核心实词。"""
+        self.assertEqual(extract_phrase_content_words("firm grasp"), ["firm", "grasp"])
+        self.assertEqual(
+            extract_phrase_content_words("a firm grasp of the core fundamentals"),
+            ["firm", "grasp", "core"],
+        )
+        self.assertEqual(extract_phrase_content_words("in the nick of time"), ["nick", "time"])
 
 
 if __name__ == "__main__":

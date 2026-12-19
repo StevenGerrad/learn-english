@@ -94,11 +94,12 @@ class DeepSeekLookupService:
             }
 
             _LOGGER.info(
-                "开始流式划词解析: model=%s, accent=%s, text_len=%d",
+                "开始流式划词解析: model=%s, accent=%s, text=%r",
                 self._config.llm.model,
                 param.accent,
-                len(param.text.strip()),
+                param.text.strip(),
             )
+            collected_chunks: list[str] = []
 
             async with httpx.AsyncClient(
                 timeout=self._config.llm.timeout_seconds,
@@ -140,15 +141,23 @@ class DeepSeekLookupService:
                         delta_obj = choices[0].get("delta") or {}
                         content = delta_obj.get("content")
                         if content:
+                            delta_text = str(content)
+                            collected_chunks.append(delta_text)
                             yield LookupChunkResult(
-                                delta=str(content),
+                                delta=delta_text,
                                 done=False,
                                 trace_id=resolved_trace_id,
                             )
 
-            # 统一在流正常结束后发出结束标记分片
+            # 统一在流正常结束后发出结束标记分片，并记录完整模型卡片输出供事后复盘排查
+            full_output = "".join(collected_chunks)
             yield LookupChunkResult(delta="", done=True, trace_id=resolved_trace_id)
-            _LOGGER.info("流式划词解析完成")
+            _LOGGER.info(
+                "流式划词解析完成: text=%r, chars=%d\n--- LLM_OUTPUT_START ---\n%s\n--- LLM_OUTPUT_END ---",
+                param.text.strip(),
+                len(full_output),
+                full_output,
+            )
         except httpx.HTTPError as exc:
             _LOGGER.error("DeepSeek 网络请求异常: %s", exc)
             raise ExternalServiceError(f"DeepSeek 网络请求失败: {exc}") from exc

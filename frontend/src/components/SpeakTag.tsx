@@ -15,6 +15,8 @@ interface SpeakTagProps {
   speechState: SpeechPlaybackState;
   /** 点击触发朗读的回调函数 */
   onSpeak: (text: string, accent: Accent) => void;
+  /** 是否允许选中标签内文本（左侧主屏允许，右侧延伸子屏禁止以阻断二次递归） */
+  allowSelection?: boolean;
   /** 标签内部嵌套的 Markdown 渲染内容 */
   children?: ReactNode;
 }
@@ -29,6 +31,7 @@ export function SpeakTag({
   activeText,
   speechState,
   onSpeak,
+  allowSelection = true,
   children,
 }: SpeakTagProps) {
   const resolvedText = (text ?? "").trim();
@@ -49,7 +52,8 @@ export function SpeakTag({
       title={`点击朗读 (${resolvedAccent.toUpperCase()}): ${resolvedText}`}
       className={[
         "group inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-left align-baseline transition-colors",
-        "border cursor-pointer select-text",
+        "border cursor-pointer",
+        allowSelection ? "select-text" : "select-none",
         isPlaying || isLoading
           ? "border-indigo-400 bg-indigo-50 text-indigo-800 shadow-xs"
           : "border-slate-200/80 bg-slate-50/90 text-slate-800 hover:border-indigo-300 hover:bg-indigo-50/60",

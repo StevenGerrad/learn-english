@@ -140,6 +140,81 @@ _SUBORDINATORS = frozenset(
     }
 )
 
+#: 词组分词回退检索时应剔除的英语虚词、冠词、介词、代词与超高频功能词集合
+_PHRASE_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "of",
+        "in",
+        "on",
+        "at",
+        "to",
+        "for",
+        "with",
+        "by",
+        "from",
+        "as",
+        "into",
+        "onto",
+        "upon",
+        "about",
+        "over",
+        "under",
+        "through",
+        "between",
+        "among",
+        "and",
+        "or",
+        "but",
+        "nor",
+        "not",
+        "no",
+        "so",
+        "than",
+        "that",
+        "this",
+        "these",
+        "those",
+        "it",
+        "its",
+        "my",
+        "your",
+        "his",
+        "her",
+        "our",
+        "their",
+        "one",
+        "ones",
+        "one's",
+        "some",
+        "any",
+        "all",
+        "very",
+        "just",
+        "too",
+        "be",
+        "is",
+        "am",
+        "are",
+        "was",
+        "were",
+        "been",
+        "being",
+        "have",
+        "has",
+        "had",
+        "do",
+        "does",
+        "did",
+        "up",
+        "down",
+        "out",
+        "off",
+    }
+)
+
 
 def normalize_lookup_term(text: str) -> str:
     """清理划词文本首尾噪声标点与多余空白，便于词典检索。
@@ -149,6 +224,29 @@ def normalize_lookup_term(text: str) -> str:
     """
     collapsed = " ".join(text.replace("’", "'").split())
     return collapsed.strip(" \t\r\n\"'“”‘’()[]{}<>.,;:!?")
+
+
+def extract_phrase_content_words(phrase: str, *, max_words: int = 3) -> list[str]:
+    """从英文词组中过滤虚词与高频功能词，按出现顺序提取核心实词列表。
+
+    用于在整组词条未命中词典（例如 ``firm grasp``）时，并发检索各核心实词的权威词源与音标。
+
+    :param phrase: 英文词组或搭配文本。
+    :param max_words: 最多提取的核心实词数量上限（默认 3）。
+    :returns: 去重后的小写核心实词列表。
+    """
+    tokens = _WORD_TOKEN_RE.findall(phrase.replace("’", "'"))
+    content_words: list[str] = []
+    seen: set[str] = set()
+    for raw_tok in tokens:
+        word = raw_tok.lower().strip("'-")
+        if len(word) <= 2 or word in _PHRASE_STOPWORDS or word in seen:
+            continue
+        seen.add(word)
+        content_words.append(word)
+        if len(content_words) >= max_words:
+            break
+    return content_words
 
 
 def classify_lookup_scope(

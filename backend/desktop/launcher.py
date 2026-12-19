@@ -7,6 +7,7 @@ import ctypes
 from ctypes import wintypes
 import html as html_lib
 import json
+import os
 import socket
 import threading
 import time
@@ -60,8 +61,20 @@ _USER32.GetCursorPos.restype = wintypes.BOOL
 _USER32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
 _USER32.MonitorFromPoint.restype = ctypes.c_void_p
 
+_USER32.MonitorFromWindow.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+_USER32.MonitorFromWindow.restype = ctypes.c_void_p
+
 _USER32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_MONITORINFO)]
 _USER32.GetMonitorInfoW.restype = wintypes.BOOL
+
+_USER32.GetForegroundWindow.argtypes = []
+_USER32.GetForegroundWindow.restype = ctypes.c_void_p
+
+_USER32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)]
+_USER32.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+_USER32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.RECT)]
+_USER32.GetWindowRect.restype = wintypes.BOOL
 
 try:
     _SHCORE = ctypes.WinDLL("shcore", use_last_error=True)
@@ -145,6 +158,58 @@ def compute_toast_position(
     x = max(work_left + margin, work_right - width - margin)
     y = max(work_top + margin, work_bottom - height - margin)
     return x, y
+
+
+def compute_expanded_window_geometry(
+    current_x: int,
+    current_y: int,
+    primary_width: int,
+    height: int,
+    work_left: int,
+    work_top: int,
+    work_right: int,
+    work_bottom: int,
+) -> tuple[int, int, int]:
+    """计算主屏向右扩一倍打开并列延伸子屏后的逻辑位置与总宽度。
+
+    尽量保持当前左上角 ``(current_x, current_y)`` 不跳动；若右侧空间不足以容纳 2 倍宽，
+    则将窗口向左平移至刚好贴合当前显示器右工作区边缘，且不超过工作区可用总宽度。
+
+    :param current_x: 当前窗口左上角逻辑 X 坐标。
+    :param current_y: 当前窗口左上角逻辑 Y 坐标。
+    :param primary_width: 单屏（主屏）逻辑宽度。
+    :param height: 当前窗口逻辑高度。
+    :param work_left: 显示器逻辑工作区左边界。
+    :param work_top: 显示器逻辑工作区上边界。
+    :param work_right: 显示器逻辑工作区右边界。
+    :param work_bottom: 显示器逻辑工作区下边界。
+    :returns: ``(new_x, new_y, expanded_width)`` 逻辑几何三元组。
+    """
+    edge_pad = 8
+    avail_width = max(primary_width, work_right - work_left - edge_pad * 2)
+    expanded_width = min(primary_width * 2, avail_width)
+
+    min_x = work_left + edge_pad
+    max_x = max(min_x, work_right - expanded_width - edge_pad)
+    new_x = max(min_x, min(current_x, max_x))
+
+    min_y = work_top + edge_pad
+    max_y = max(min_y, work_bottom - height - edge_pad)
+    new_y = max(min_y, min(current_y, max_y))
+    return new_x, new_y, expanded_width
+
+
+def _is_own_window_foreground() -> bool:
+    """判断当前处于前台焦点的顶层窗口是否属于本应用进程。
+
+    :returns: 前台窗口归属当前进程返回 ``True``，否则返回 ``False``。
+    """
+    hwnd = _USER32.GetForegroundWindow()
+    if not hwnd:
+        return False
+    pid = wintypes.DWORD(0)
+    _USER32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return int(pid.value) == os.getpid()
 
 
 def physical_to_logical_popup_position(
@@ -329,6 +394,7 @@ class DesktopJsApi:
         *,
         on_hide: Callable[[], None],
         on_resized: Callable[[int, int], None],
+        on_set_expanded: Callable[[bool], dict[str, int | bool]],
         get_last_show_time: Callable[[], float],
         initial_pinned: bool = False,
         get_window: Callable[[], webview.Window | None],
@@ -337,6 +403,7 @@ class DesktopJsApi:
 
         :param on_hide: 隐藏悬浮窗到托盘的回调函数。
         :param on_resized: 窗口尺寸更新后的尺寸同步回调（逻辑宽高）。
+        :param on_set_expanded: 切换单屏（1x）与并列延伸双屏（2x）宽度的回调。
         :param get_last_show_time: 获取最近一次弹出窗口单调时间戳的回调。
         :param initial_pinned: 窗口初始是否固定（默认 ``False``，点击外部自动隐藏）。
         :param get_window: 获取当前 ``webview.Window`` 实例的回调。
@@ -345,6 +412,8 @@ class DesktopJsApi:
         self._on_hide = on_hide
         #: 同步最新逻辑宽高回调
         self._on_resized = on_resized
+        #: 切换单双屏宽度回调
+        self._on_set_expanded = on_set_expanded
         #: 获取最近一次弹出窗口时间（用于 350ms 失焦宽限期）
         self._get_last_show_time = get_last_show_time
         #: 当前是否锁定固定（True=点击外部不自动隐藏，False=点击外部自动隐藏）
@@ -371,11 +440,11 @@ class DesktopJsApi:
     def resize_window(self, width: int, height: int) -> dict[str, int]:
         """按前端右下角拖拽手柄传来的逻辑宽高动态调整无边框窗口大小。
 
-        :param width: 目标逻辑宽度（自动限制在 ``380`` ~ ``1400`` 像素之间）。
+        :param width: 目标逻辑宽度（自动限制在 ``380`` ~ ``2400`` 像素之间以兼容双屏展开）。
         :param height: 目标逻辑高度（自动限制在 ``360`` ~ ``1200`` 像素之间）。
         :returns: 实际生效的逻辑宽高字典 ``{"width": ..., "height": ...}``。
         """
-        clamped_w = max(380, min(1400, int(round(width))))
+        clamped_w = max(380, min(2400, int(round(width))))
         clamped_h = max(360, min(1200, int(round(height))))
         window = self._get_window()
         if window is not None:
@@ -385,6 +454,14 @@ class DesktopJsApi:
                 _LOGGER.debug("调整 WebView2 窗口尺寸时忽略异常", exc_info=True)
         self._on_resized(clamped_w, clamped_h)
         return {"width": clamped_w, "height": clamped_h}
+
+    def set_expanded_mode(self, expanded: bool) -> dict[str, int | bool]:
+        """展开或收起右侧并列延伸子屏（逻辑宽度 1x ↔ 2x）。
+
+        :param expanded: ``True`` 向右扩一倍展开双屏，``False`` 收回单屏宽度。
+        :returns: 生效后的 ``{"expanded": bool, "width": int, "height": int}`` 字典。
+        """
+        return self._on_set_expanded(bool(expanded))
 
     def set_pinned(self, pinned: bool) -> bool:
         """切换悬浮窗固定状态（固定后点击外部不自动关闭）。
@@ -431,16 +508,23 @@ class DesktopApp:
         self._uvicorn_server: uvicorn.Server | None = None
         #: WebView2 悬浮窗句柄
         self._window: webview.Window | None = None
-        #: 当前生效的悬浮窗逻辑宽度（随用户右下角拖拽动态更新）
+        #: 单屏（主屏）逻辑宽度基准（展开双屏时向右扩为 2 倍，收起时恢复该宽度）
+        self._primary_width: int = config.desktop.window_width
+        #: 当前生效的悬浮窗总逻辑宽度（单屏时等于 ``_primary_width``，双屏时约为 2 倍）
         self._current_width: int = config.desktop.window_width
         #: 当前生效的悬浮窗逻辑高度（随用户右下角拖拽动态更新）
         self._current_height: int = config.desktop.window_height
+        #: 当前是否处于向右扩一倍的双屏延伸查阅状态
+        self._is_expanded: bool = False
+        #: 最近一次定位悬浮窗的逻辑左上角坐标（作为获取 Win32 坐标失败时的兜底值）
+        self._last_window_pos: tuple[int, int] = (120, 120)
         #: 最近一次显示悬浮窗的单调时间（用于防误关宽限期）
         self._last_show_monotonic: float = 0.0
         #: 暴露给前端的 JS 桥接对象（默认未固定，点击外部自动隐藏）
         self._js_api = DesktopJsApi(
             on_hide=self._hide_window,
             on_resized=self._update_window_size,
+            on_set_expanded=self._set_expanded_mode,
             get_last_show_time=lambda: self._last_show_monotonic,
             initial_pinned=False,
             get_window=lambda: self._window,
@@ -483,9 +567,17 @@ class DesktopApp:
             _LOGGER.debug("显示 WebView2 窗口时忽略异常", exc_info=True)
 
     def _hide_window(self) -> None:
-        """隐藏悬浮卡片窗口至系统托盘。"""
+        """隐藏悬浮卡片窗口至系统托盘，并自动收起延伸子屏恢复单屏宽度。"""
         if self._window is None:
             return
+        if self._is_expanded:
+            self._set_expanded_mode(False)
+            try:
+                self._window.evaluate_js(
+                    "window.dispatchEvent(new CustomEvent('learn-english:collapse-secondary'));"
+                )
+            except Exception:
+                _LOGGER.debug("通知前端收起延伸子屏时忽略异常", exc_info=True)
         try:
             self._window.hide()
         except Exception:
@@ -499,6 +591,136 @@ class DesktopApp:
         """
         self._current_width = width
         self._current_height = height
+        if self._is_expanded:
+            self._primary_width = max(380, round(width / 2))
+        else:
+            self._primary_width = width
+
+    def _get_native_window_bounds_and_work_area(self) -> tuple[int, int, int, int, int, int]:
+        """读取当前悬浮窗逻辑左上角坐标及所在显示器逻辑工作区。
+
+        :returns: ``(win_x, win_y, work_left, work_top, work_right, work_bottom)`` 逻辑像素元组。
+        """
+        win_x, win_y = self._last_window_pos
+        work_left, work_top, work_right, work_bottom = 0, 0, 1920, 1040
+        scale = 1.0
+
+        hwnd: int | None = None
+        if self._window is not None:
+            try:
+                from webview.platforms import winforms
+
+                form = winforms.BrowserView.instances.get(self._window.uid)
+                if form is not None:
+                    hwnd = int(form.Handle.ToInt64())
+            except Exception:
+                hwnd = None
+
+        if not hwnd:
+            fg = _USER32.GetForegroundWindow()
+            if fg:
+                hwnd = int(fg)
+
+        if hwnd:
+            monitor = _USER32.MonitorFromWindow(
+                ctypes.c_void_p(hwnd),
+                _MONITOR_DEFAULTTONEAREST,
+            )
+            if monitor:
+                scale = _get_monitor_scale_factor(int(monitor))
+                info = _MONITORINFO()
+                info.cbSize = ctypes.sizeof(_MONITORINFO)
+                if _USER32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+                    work_left = info.rcWork.left
+                    work_top = info.rcWork.top
+                    work_right = info.rcWork.right
+                    work_bottom = info.rcWork.bottom
+
+            rect = wintypes.RECT()
+            if _USER32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(rect)):
+                safe_scale = scale if scale > 0 else 1.0
+                win_x = round(rect.left / safe_scale)
+                win_y = round(rect.top / safe_scale)
+                return (
+                    win_x,
+                    win_y,
+                    round(work_left / safe_scale),
+                    round(work_top / safe_scale),
+                    round(work_right / safe_scale),
+                    round(work_bottom / safe_scale),
+                )
+
+        safe_scale = scale if scale > 0 else 1.0
+        return (
+            win_x,
+            win_y,
+            round(work_left / safe_scale),
+            round(work_top / safe_scale),
+            round(work_right / safe_scale),
+            round(work_bottom / safe_scale),
+        )
+
+    def _set_expanded_mode(self, expanded: bool) -> dict[str, int | bool]:
+        """在当前窗口内向右扩一倍展开延伸子屏，或收回至单屏基准宽度。
+
+        :param expanded: ``True`` 表示展开双屏，``False`` 表示恢复单屏。
+        :returns: 切换后的状态与逻辑尺寸字典。
+        """
+        if expanded:
+            if self._is_expanded:
+                return {
+                    "expanded": True,
+                    "width": self._current_width,
+                    "height": self._current_height,
+                }
+            win_x, win_y, wl, wt, wr, wb = self._get_native_window_bounds_and_work_area()
+            new_x, new_y, expanded_w = compute_expanded_window_geometry(
+                win_x,
+                win_y,
+                self._primary_width,
+                self._current_height,
+                wl,
+                wt,
+                wr,
+                wb,
+            )
+            self._is_expanded = True
+            self._current_width = expanded_w
+            self._last_window_pos = (new_x, new_y)
+            self._last_show_monotonic = time.monotonic()
+            if self._window is not None:
+                try:
+                    self._window.resize(expanded_w, self._current_height)
+                    if new_x != win_x or new_y != win_y:
+                        self._window.move(new_x, new_y)
+                except Exception:
+                    _LOGGER.debug("向右扩屏展开双栏时忽略异常", exc_info=True)
+            return {
+                "expanded": True,
+                "width": expanded_w,
+                "height": self._current_height,
+            }
+
+        if not self._is_expanded:
+            return {
+                "expanded": False,
+                "width": self._current_width,
+                "height": self._current_height,
+            }
+
+        self._is_expanded = False
+        self._current_width = self._primary_width
+        self._last_show_monotonic = time.monotonic()
+        if self._window is not None:
+            try:
+                self._window.resize(self._primary_width, self._current_height)
+            except Exception:
+                _LOGGER.debug("收回延伸子屏恢复单屏宽度时忽略异常", exc_info=True)
+        return {
+            "expanded": False,
+            "width": self._primary_width,
+            "height": self._current_height,
+        }
 
     def _attach_native_deactivate_hook(self) -> None:
         """在 WinForms 原生窗体层挂载 ``Deactivate`` 事件，确保未点击卡片内部也能点外部自动收起。"""
@@ -556,12 +778,33 @@ class DesktopApp:
         self._show_startup_toast()
 
     def _on_hotkey_triggered(self) -> None:
-        """响应全局热键：精准读取选中文本与前后 30 词语境，并在鼠标右下方弹出卡片触发解析。"""
-        # 必须在唤起自身窗口（抢走前台焦点）之前读取当前应用选区与周边上下文
+        """响应全局热键：区分「应用内延伸查词」与「外部软件划词」两条路径。
+
+        - 若当前前台窗口是本悬浮窗自身：不触碰外部剪贴板/UIA，也不挪动主窗，
+          直接派发 ``learn-english:nested-hotkey`` 通知前端读取左侧主屏 DOM 选区并在右侧扩一倍子屏展示；
+        - 若当前前台窗口是外部软件：先取外部选区，收起可能残留的右侧子屏并恢复单屏宽度，
+          在鼠标右下方弹出卡片并触发全新主屏解析。
+        """
+        if self._window is not None and _is_own_window_foreground():
+            _LOGGER.debug("检测到全局热键在本应用窗口内触发，转交前端主屏选区做右侧延伸查阅")
+            try:
+                self._window.evaluate_js(
+                    "window.dispatchEvent(new CustomEvent('learn-english:nested-hotkey'));"
+                )
+            except Exception:
+                _LOGGER.debug("派发应用内延伸查词热键事件失败", exc_info=True)
+            return
+
+        # 必须在唤起自身窗口（抢走前台焦点）之前读取外部应用选区与周边上下文
         selection = self._selection_reader.read_selection()
 
-        # 传入最新逻辑宽高，与 pywebview window.move() 内部乘以 scale 的约定保持严格一致
-        x, y = _get_cursor_popup_position(self._current_width, self._current_height)
+        # 外部重新划词时收起旧的延伸子屏，恢复单屏基准宽度后再按鼠标定位
+        if self._is_expanded:
+            self._set_expanded_mode(False)
+
+        # 传入最新单屏逻辑宽高，与 pywebview window.move() 内部乘以 scale 的约定保持严格一致
+        x, y = _get_cursor_popup_position(self._primary_width, self._current_height)
+        self._last_window_pos = (x, y)
         # 先显示再移动坐标，防止窗口从隐藏恢复时跳回旧位置
         self._show_window()
         if self._window is not None:

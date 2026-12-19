@@ -1,6 +1,18 @@
 /** 朗读口音标识：美音（us）或英音（uk） */
 export type Accent = "us" | "uk";
 
+/** 单次查词请求的完整上下文载荷（供主屏与右侧延伸子屏共用） */
+export interface LookupQueryPayload {
+  /** 待解析英文单词、短语或句子 */
+  text: string;
+  /** 可选前后语境原句（含 `[[target]]` 锚点） */
+  contextSentence: string | null;
+  /** 可选来源窗口提示 */
+  sourceHint: string | null;
+  /** 递增序号（支持对同一个词重复点击重放） */
+  nonce: number;
+}
+
 /** 朗读交互状态机：空闲 / 等待后端合成（上限 3 秒）/ 正在播放 */
 export type SpeechPlaybackState = "idle" | "loading" | "playing";
 
@@ -75,6 +87,11 @@ export interface PyWebViewApi {
     width: number,
     height: number,
   ) => Promise<{ width: number; height: number }> | { width: number; height: number };
+  set_expanded_mode?: (
+    expanded: boolean,
+  ) =>
+    | Promise<{ expanded: boolean; width: number; height: number }>
+    | { expanded: boolean; width: number; height: number };
 }
 
 declare global {

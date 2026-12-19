@@ -21,6 +21,8 @@ interface CardViewerProps {
   speechState: SpeechPlaybackState;
   /** 后端统一注册的自定义扩展标签列表 */
   supportedTags?: readonly string[];
+  /** 是否允许划选卡片内文本（左侧主屏为 true，右侧延伸子屏为 false） */
+  selectable?: boolean;
   /** 点击 `<speak>` 标签时的朗读回调 */
   onSpeak: (text: string, accent: Accent) => void;
 }
@@ -29,6 +31,7 @@ interface SpeakContextValue {
   defaultAccent: Accent;
   activeText: string | null;
   speechState: SpeechPlaybackState;
+  allowSelection: boolean;
   onSpeak: (text: string, accent: Accent) => void;
 }
 
@@ -36,6 +39,7 @@ const SpeakContext = createContext<SpeakContextValue>({
   defaultAccent: "us",
   activeText: null,
   speechState: "idle",
+  allowSelection: true,
   onSpeak: () => {},
 });
 
@@ -57,6 +61,7 @@ function SpeakMarkdownNode({
       defaultAccent={ctx.defaultAccent}
       activeText={ctx.activeText}
       speechState={ctx.speechState}
+      allowSelection={ctx.allowSelection}
       onSpeak={ctx.onSpeak}
     >
       {children}
@@ -97,12 +102,22 @@ const MARKDOWN_COMPONENTS: ExtendedComponents = {
     <p className="my-2.5 leading-relaxed text-slate-700">{children}</p>
   ),
   ul: ({ children }) => (
-    <ul className="my-2.5 space-y-2 pl-4 list-disc marker:text-indigo-400">
+    <ul className="my-2 space-y-1.5 pl-4 list-disc marker:text-indigo-400 [&_ul]:mt-1.5 [&_ul]:my-0 [&_ul]:space-y-1 [&_ul]:list-[circle] [&_ul]:marker:text-slate-300">
       {children}
     </ul>
   ),
+  ol: ({ children }) => (
+    <ol className="my-1.5 space-y-1 pl-5 list-decimal marker:font-medium marker:text-slate-400">
+      {children}
+    </ol>
+  ),
   li: ({ children }) => (
     <li className="leading-relaxed text-slate-700">{children}</li>
+  ),
+  blockquote: ({ children }) => (
+    <blockquote className="my-2 border-l-2 border-slate-300 pl-3 text-[0.94em] text-slate-600">
+      {children}
+    </blockquote>
   ),
   strong: ({ children }) => (
     <strong className="font-semibold text-slate-900">{children}</strong>
@@ -131,6 +146,7 @@ export function CardViewer({
   activeText,
   speechState,
   supportedTags = ["speak", "tier"],
+  selectable = true,
   onSpeak,
 }: CardViewerProps) {
   const safeMarkdown = isStreaming
@@ -138,14 +154,23 @@ export function CardViewer({
     : markdown;
 
   const ctxValue = useMemo<SpeakContextValue>(
-    () => ({ defaultAccent, activeText, speechState, onSpeak }),
-    [defaultAccent, activeText, speechState, onSpeak],
+    () => ({
+      defaultAccent,
+      activeText,
+      speechState,
+      allowSelection: selectable,
+      onSpeak,
+    }),
+    [defaultAccent, activeText, speechState, selectable, onSpeak],
   );
 
   return (
     <SpeakContext.Provider value={ctxValue}>
       <div
-        className="px-5 py-4 text-slate-800"
+        className={[
+          "px-5 py-4 text-slate-800",
+          selectable ? "select-text" : "select-none",
+        ].join(" ")}
         style={{ fontSize: `${fontSize}px` }}
       >
         <ReactMarkdown
