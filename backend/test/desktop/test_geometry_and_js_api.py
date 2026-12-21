@@ -1,21 +1,35 @@
-"""桌面悬浮窗定位、启动提示浮窗位置与失焦自动隐藏逻辑的单元测试。"""
+"""桌面交互通用层：跨平台几何定位、JS 桥接、进程标识筛选与平台路由工厂的单元测试。
+
+本测试完全不依赖任何 Windows 或 macOS 原生 API，可在任意操作系统运行。
+"""
 
 from __future__ import annotations
 
+from pathlib import Path
 import time
 import unittest
 
-from backend.desktop.launcher import (
-    DesktopJsApi,
+from backend.common.config import (
+    AppConfig,
+    DesktopConfig,
+    LlmConfig,
+    ServerConfig,
+    SpeechConfig,
+)
+from backend.common.errors import ConfigError
+from backend.desktop.factory import create_desktop_platform
+from backend.desktop.geometry import (
     compute_expanded_window_geometry,
     compute_popup_position,
     compute_toast_position,
     physical_to_logical_popup_position,
 )
+from backend.desktop.js_api import DesktopJsApi
+from backend.desktop.process_utils import filter_matching_pids
 
 
-class TestLauncherPosition(unittest.TestCase):
-    """验证 DPI 换算、鼠标右下方弹出、右下角启动浮窗坐标及失焦自动隐藏。"""
+class TestDesktopCore(unittest.TestCase):
+    """验证跨平台窗口几何计算、JS 桥接契约与进程 ``--app-id`` 过滤。"""
 
     def test_compute_popup_position_default_bottom_right(self) -> None:
         """测试鼠标周围空间充足时默认弹出在鼠标右下方。"""
@@ -53,8 +67,16 @@ class TestLauncherPosition(unittest.TestCase):
         tx, ty = compute_toast_position(280, 48, 0, 0, 2560, 1400, margin=18)
         self.assertEqual((tx, ty), (2560 - 280 - 18, 1400 - 48 - 18))
 
-    def test_js_api_blur_auto_hide_respects_grace_period_and_pin(self) -> None:
-        """测试点击外部自动隐藏遵守宽限期防误关与固定锁（📌）开关。"""
+    def test_compute_expanded_window_geometry_doubles_width_and_clamps_right_edge(self) -> None:
+        """测试主屏向右扩一倍打开并列子屏时保持纵坐标不变，且靠右边缘时自动左移防出屏。"""
+        nx, ny, nw = compute_expanded_window_geometry(400, 200, 600, 620, 0, 0, 2560, 1400)
+        self.assertEqual((nx, ny, nw), (400, 200, 1200))
+
+        nx2, ny2, nw2 = compute_expanded_window_geometry(1900, 200, 600, 620, 0, 0, 2560, 1400)
+        self.assertEqual((nx2, ny2, nw2), (1352, 200, 1200))
+
+    def test_js_api_blur_auto_hide_pin_and_expand(self) -> None:
+        """测试点击外部自动隐藏遵守宽限期与固定锁，并验证双屏扩展桥接接口。"""
         hidden_calls: list[bool] = []
         last_show = [time.monotonic()]
         api = DesktopJsApi(
@@ -66,33 +88,43 @@ class TestLauncherPosition(unittest.TestCase):
             get_window=lambda: None,
         )
 
-        # 刚弹出的 350ms 宽限期内不误隐藏
         self.assertFalse(api.on_window_blur())
         self.assertEqual(len(hidden_calls), 0)
 
-        # 超过宽限期且未固定时自动隐藏
         last_show[0] = time.monotonic() - 1.0
         self.assertTrue(api.on_window_blur())
         self.assertEqual(len(hidden_calls), 1)
 
-        # 点亮固定开关（📌）后失焦不再自动隐藏
         api.set_pinned(True)
         self.assertFalse(api.on_window_blur())
         self.assertEqual(len(hidden_calls), 1)
 
-        # 验证双屏展开与收回桥接接口返回值
         self.assertEqual(api.set_expanded_mode(True)["width"], 1200)
         self.assertEqual(api.set_expanded_mode(False)["width"], 600)
 
-    def test_compute_expanded_window_geometry_doubles_width_and_clamps_right_edge(self) -> None:
-        """测试主屏向右扩一倍打开并列子屏时保持纵坐标不变，且靠右边缘时自动左移防出屏。"""
-        # 右侧空间充足：原地向右扩为 2 倍（600 -> 1200）
-        nx, ny, nw = compute_expanded_window_geometry(400, 200, 600, 620, 0, 0, 2560, 1400)
-        self.assertEqual((nx, ny, nw), (400, 200, 1200))
+    def test_filter_matching_pids_only_matches_exact_app_id(self) -> None:
+        """测试跨平台 ``--app-id`` 过滤仅命中精确匹配进程并排除自身。"""
+        rows = [
+            (1001, r'"F:\learn-english\.venv\Scripts\pythonw.exe" -m backend.main --app-id learn-english'),
+            (1002, "/Users/dev/learn-english/.venv/bin/python -m backend.main --app-id=learn-english"),
+            (1003, "/Users/dev/avatar-agent/.venv/bin/python -m core.main"),
+            (1004, "python -m app --app-id learn-english-other"),
+            (1005, "pythonw.exe -m backend.main --app-id learn-english"),
+        ]
+        matched = filter_matching_pids(rows, "learn-english", exclude_pids={1001})
+        self.assertEqual(matched, [1002, 1005])
 
-        # 靠屏幕右侧时：总宽仍为 1200，X 自动左移贴合右工作区边缘（2560 - 1200 - 8 = 1352）
-        nx2, ny2, nw2 = compute_expanded_window_geometry(1900, 200, 600, 620, 0, 0, 2560, 1400)
-        self.assertEqual((nx2, ny2, nw2), (1352, 200, 1200))
+    def test_factory_raises_clean_config_error_for_unimplemented_platform(self) -> None:
+        """测试尚未接入的平台标识在工厂层优雅抛出 ``ConfigError``，不触发非法原生导入。"""
+        cfg = AppConfig(
+            project_root=Path("."),
+            llm=LlmConfig(),
+            speech=SpeechConfig(),
+            desktop=DesktopConfig(),
+            server=ServerConfig(),
+        )
+        with self.assertRaises(ConfigError):
+            create_desktop_platform(cfg, platform_key="linux")
 
 
 if __name__ == "__main__":

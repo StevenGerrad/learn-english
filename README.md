@@ -44,7 +44,7 @@
 - 支持流式阶段按卡片出现顺序并发预热、用户点击朗读即时插队抢占、单个单词音频异步落盘长期复用、3 秒超时告警与朗读中防重入轻提示。
 
 ### 6. 三层解耦配置与按天留存日志
-- **敏感凭证**（`.env`）、**工程运行参数**（`config.toml`）、**外部词典业务渠道**（`grounding_sources.toml`）三文件彻底分离，业务地址与本地路径零硬编码。
+- **本机私有环境变量**（`.env`：存放敏感 API Key 与本机离线词典**具体文件路径**）、**工程运行参数**（`config.toml`）、**公开词典业务渠道**（`grounding_sources.toml`，直接纳入版本控制）彻底分离，业务地址与本地路径零硬编码。
 - 日志按 `{prefix}.{YYYY-MM-DD}.log` 分天记录（包含完整模型卡片输出与后台审校结果，便于学习复盘），新建当天日志时懒触发扫描并最多保留 **30 天**，同时自动屏蔽含密钥的第三方请求参数。
 
 ### 7. 轻量无感桌面交互
@@ -61,23 +61,20 @@
 - Python 3.12+
 - Node.js 20+ 与 `pnpm`（仅首次或修改前端后构建静态资源时需要）
 
-### 2. 初始化三层配置文件
+### 2. 初始化配置文件
 
-以下三份本地配置文件均已被 `.gitignore` 排除，仅提交对应 `*.example` 模板：
+公开的外部词典渠道已直接内置于受 Git 跟踪的 [grounding_sources.toml](grounding_sources.toml) 中；本地仅需准备被 `.gitignore` 排除的 `.env`（及可选 `config.toml`）：
 
 ```powershell
-# 1) 敏感密钥文件：填入 DEEPSEEK_API_KEY，以及可选的免费 Merriam-Webster Key
+# 1) 本机私有凭证与离线词典文件路径配置：填入 DEEPSEEK_API_KEY，以及可选的韦氏 Key 与离线词典具体文件路径
 Copy-Item .env.example .env
 
 # 2) 工程运行配置（可选，不复制则直接采用 config.example.toml 默认值）
 Copy-Item config.example.toml config.toml
-
-# 3) 外部权威词典业务渠道配置（可在其中配置本地 StarDict 离线目录，如 F:\dicts）
-Copy-Item grounding_sources.example.toml grounding_sources.toml
 ```
 
-> **可选免费权威词源增强**：
-> - **本地离线 StarDict**：将 Wiktionary 等 StarDict 词库（`.ifo` / `.idx` / `.syn` / `.dict.dz`）路径填入 `grounding_sources.toml` 的 `offline_path`，即可享受亚毫秒级本地查词与词源核验；
+> **可选免费权威词源增强（均在 `.env` 中填写）**：
+> - **本地离线 StarDict**：将具体的词典文件路径（精确到 `.ifo` 或 `.dict.dz` 文件，例如 `WIKTIONARY_OFFLINE_PATH=F:\dicts\en-en\en-en.ifo`）填入 `.env`，即可启用亚毫秒级本地查词与词源核验；
 > - **Merriam-Webster（韦氏词典）**：可在 [dictionaryapi.com](https://dictionaryapi.com/register/index) 免费注册非商用 Collegiate Dictionary Key（1,000 次/天），填入 `.env` 中的 `MERRIAM_WEBSTER_API_KEY=` 后自动参与并发核验。
 
 ### 3. 安装依赖、放置语音模型并构建前端

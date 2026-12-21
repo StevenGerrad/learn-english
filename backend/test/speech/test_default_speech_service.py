@@ -11,7 +11,7 @@ import unittest
 from backend.common.errors import ExternalServiceError, SpeechTimeoutError
 from backend.speech.default_speech_service import DefaultSpeechService
 from backend.speech.dto.speech_service_dto import SpeakParam, SpeechAudioResult
-from backend.speech.word_audio_store import WordAudioStore
+from backend.storage.word_audio_repository import FileWordAudioRepository
 
 
 class _FakeEngine:
@@ -110,20 +110,20 @@ class TestDefaultSpeechService(unittest.TestCase):
     def test_persists_single_word_only_not_sentence(self) -> None:
         """测试单个单词异步落盘并在新服务实例复用，而整句不落盘。"""
         with tempfile.TemporaryDirectory() as tmp_dir:
-            store = WordAudioStore(Path(tmp_dir))
+            repo = FileWordAudioRepository(Path(tmp_dir))
             primary1 = _FakeEngine("kokoro")
-            svc1 = DefaultSpeechService(primary1, lru_cache_size=8, word_store=store)
+            svc1 = DefaultSpeechService(primary1, lru_cache_size=8, word_repository=repo)
 
             svc1.synthesize(SpeakParam(text="remedial", accent="us"))
             svc1.synthesize(SpeakParam(text="We took remedial action.", accent="us"))
             svc1.wait_idle()
 
-            self.assertIsNotNone(store.load("remedial", "us"))
+            self.assertIsNotNone(repo.load("remedial", "us"))
             self.assertFalse((Path(tmp_dir) / "words" / "us" / "We took remedial action..wav").exists())
 
-            # 新建服务实例（模拟重启后内存 LRU 为空），单词应直接命中磁盘无需再调用引擎
+            # 新建服务实例（模拟重启后内存 LRU 为空），单词应直接命中存储层无需再调用引擎
             primary2 = _FakeEngine("kokoro")
-            svc2 = DefaultSpeechService(primary2, lru_cache_size=8, word_store=store)
+            svc2 = DefaultSpeechService(primary2, lru_cache_size=8, word_repository=repo)
             disk_hit = svc2.synthesize(SpeakParam(text="remedial", accent="us"))
             self.assertTrue(disk_hit.cache_hit)
             self.assertEqual(disk_hit.engine, "disk")

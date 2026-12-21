@@ -1,15 +1,13 @@
-"""StarDict 离线词典读取器与多态词典渠道（离线优先 + 在线兜底）的单元测试。"""
+"""词典检索服务层：多态渠道适配器（存储层离线优先 + 在线兜底）与多源并发聚合的单元测试。"""
 
 from __future__ import annotations
 
 from pathlib import Path
-import struct
 import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
 from backend.common.config import GroundingSourceConfig
-from backend.common.errors import ExternalServiceError
 from backend.grounding.composite_grounding_service import CompositeGroundingService
 from backend.grounding.dto.grounding_service_dto import (
     GroundingEvidence,
@@ -21,110 +19,51 @@ from backend.grounding.providers import (
     WiktionaryChannel,
     _clean_merriam_webster_markup,
 )
-from backend.grounding.stardict_reader import StarDictDirectoryReader
+from backend.storage.dictionary_repository import StarDictDictionaryRepository
+from backend.test.storage.test_dictionary_repository import create_mini_stardict_ifo
 
 
-def _create_mini_stardict(root: Path, prefix: str = "en-en") -> Path:
-    """在临时目录中构造一份最小可运行的标准 StarDict 词典夹具（含 ``.ifo`` / ``.idx`` / ``.syn`` / ``.dict``）。
+class TestGroundingProviders(unittest.IsolatedAsyncioTestCase):
+    """验证离线仓储命中、同源在线兜底、韦氏标记清洗与词组分词并发聚合。"""
 
-    :param root: 临时根目录。
-    :param prefix: 词典文件前缀名。
-    :returns: 词典子目录路径。
-    """
-    dict_dir = root / prefix
-    dict_dir.mkdir(parents=True, exist_ok=True)
-
-    entry_html = (
-        "<div><b>Noun</b> IPA: /ˈkɑndʌkt/ (verb) /kənˈdʌkt/</div>"
-        "<p>The act or method of controlling or directing people or tasks.</p>"
-        "<h3>Etymology</h3>"
-        "<p>From Late Latin conductus, from Latin conduco (bring together). Doublet of conduit.</p>"
-    ).encode("utf-8")
-
-    (dict_dir / f"{prefix}.dict").write_bytes(entry_html)
-    idx_data = b"conduct\x00" + struct.pack(">II", 0, len(entry_html))
-    (dict_dir / f"{prefix}.idx").write_bytes(idx_data)
-    syn_data = b"conducted\x00" + struct.pack(">I", 0)
-    (dict_dir / f"{prefix}.syn").write_bytes(syn_data)
-    (dict_dir / f"{prefix}.ifo").write_text(
-        (
-            "StarDict's dict ifo file\n"
-            "version=3.0.0\n"
-            "bookname=Wiktionary English-English\n"
-            "wordcount=1\n"
-            "synwordcount=1\n"
-            f"idxfilesize={len(idx_data)}\n"
-            "idxoffsetbits=32\n"
-            "sametypesequence=h\n"
-        ),
-        encoding="utf-8",
-    )
-    return dict_dir
-
-
-class TestStarDictAndProviders(unittest.IsolatedAsyncioTestCase):
-    """验证离线 StarDict 解析、同源降级在线、韦氏清洗及多渠道并发聚合。"""
-
-    def test_stardict_reader_extracts_ipa_etymology_and_syn_lemma(self) -> None:
-        """测试 StarDict 读取器可准确解析词头、词形还原（``.syn``）、音标与词源。"""
+    async def test_wiktionary_channel_prefers_offline_repository_without_network(self) -> None:
+        """测试注入离线词典仓储且命中具体文件词条时不触发任何在线网络请求。"""
         with tempfile.TemporaryDirectory() as tmp_dir:
-            _create_mini_stardict(Path(tmp_dir))
-            reader = StarDictDirectoryReader(
-                Path(tmp_dir),
-                source_id="wiktionary",
-                source_name="Wiktionary",
-            )
-            self.assertTrue(reader.has_entry("conduct"))
-            self.assertTrue(reader.has_entry("conducted"))
-            self.assertFalse(reader.has_entry("nonexistentword"))
-
-            ev = reader.lookup("conducted")
-            self.assertIsNotNone(ev)
-            assert ev is not None
-            self.assertEqual(ev.transport, "offline")
-            self.assertEqual(ev.headword, "conduct")
-            self.assertIn("/ˈkɑndʌkt/", ev.pronunciations)
-            self.assertIn("Late Latin conductus", ev.etymology)
-            self.assertIn("conduit", ev.etymology)
-
-    def test_stardict_reader_raises_on_missing_directory(self) -> None:
-        """测试离线目录不存在时抛出 ``ExternalServiceError`` 以便上层记录并降级。"""
-        reader = StarDictDirectoryReader(
-            Path("F:/nonexistent_dict_dir_xyz_999"),
-            source_id="wiktionary",
-            source_name="Wiktionary",
-        )
-        with self.assertRaises(ExternalServiceError):
-            reader.lookup("conduct")
-
-    async def test_wiktionary_channel_prefers_offline_without_network(self) -> None:
-        """测试同一词典命中本地离线词表时不触发任何在线网络请求。"""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            _create_mini_stardict(Path(tmp_dir))
+            ifo_file = create_mini_stardict_ifo(Path(tmp_dir))
             cfg = GroundingSourceConfig(
                 id="wiktionary",
                 name="Wiktionary",
                 provider="wiktionary",
-                offline_path=tmp_dir,
+                offline_path_env="WIKTIONARY_OFFLINE_PATH",
                 online_url="https://en.wiktionary.org/w/api.php",
             )
-            channel = WiktionaryChannel(cfg, project_root=Path(tmp_dir), timeout_seconds=3.0)
+            channel = WiktionaryChannel(
+                cfg,
+                offline_repository=StarDictDictionaryRepository(ifo_file),
+                timeout_seconds=3.0,
+            )
             with patch.object(channel, "_lookup_online", new_callable=AsyncMock) as online_mock:
-                ev, failures = await channel.lookup("conduct")
+                ev, failures = await channel.lookup("conducted")
                 self.assertIsNotNone(ev)
+                assert ev is not None
+                self.assertEqual(ev.transport, "offline")
+                self.assertEqual(ev.headword, "conduct")
+                self.assertIn("/ˈkɑndʌkt/", ev.pronunciations)
+                self.assertIn("Late Latin conductus", ev.etymology)
                 self.assertEqual(failures, [])
                 online_mock.assert_not_awaited()
 
     async def test_wiktionary_channel_falls_back_online_and_reports_offline_failure(self) -> None:
-        """测试本地离线目录损坏/缺失时记录故障并自动降级同一词典的在线接口。"""
+        """测试离线词典文件路径失效时记录故障并自动降级同一词典的在线接口。"""
         cfg = GroundingSourceConfig(
             id="wiktionary",
             name="Wiktionary",
             provider="wiktionary",
-            offline_path="Z:/missing_offline_dicts_path",
+            offline_path_env="WIKTIONARY_OFFLINE_PATH",
             online_url="https://en.wiktionary.org/w/api.php",
         )
-        channel = WiktionaryChannel(cfg, project_root=Path("."), timeout_seconds=3.0)
+        broken_repo = StarDictDictionaryRepository(Path("Z:/missing_offline_file/en-en.ifo"))
+        channel = WiktionaryChannel(cfg, offline_repository=broken_repo, timeout_seconds=3.0)
         fake_online = GroundingEvidence(
             source_id="wiktionary",
             source_name="Wiktionary 在线",
@@ -222,12 +161,10 @@ class TestStarDictAndProviders(unittest.IsolatedAsyncioTestCase):
             [_StubChannel("wiktionary", ev, None), _StubChannel("freedictionaryapi", None, err)]
         )
 
-        # 整句跳过
         sent_res = await svc.gather(GroundingQuery(text="We need to conduct a review"))
         self.assertEqual(sent_res.scope, "sentence")
         self.assertEqual(sent_res.evidences, ())
 
-        # 单词并发聚合
         word_res = await svc.gather(GroundingQuery(text="conduct"))
         self.assertEqual(word_res.scope, "lexical")
         self.assertEqual(len(word_res.evidences), 1)

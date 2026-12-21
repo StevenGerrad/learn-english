@@ -44,7 +44,7 @@ from backend.speech.dto.speech_service_dto import SpeakParam
 from backend.speech.edge_engine import EdgeSpeechEngine
 from backend.speech.kokoro_engine import KokoroSpeechEngine
 from backend.speech.speech_service import SpeechEngine, SpeechService
-from backend.speech.word_audio_store import WordAudioStore
+from backend.storage.word_audio_repository import FileWordAudioRepository
 
 _LOGGER = get_logger(__name__)
 
@@ -89,12 +89,12 @@ def build_default_speech_service(config: AppConfig) -> SpeechService:
         if fallback_name and fallback_name != primary.name
         else None
     )
-    word_store = WordAudioStore(config.project_root / "audio_cache")
+    word_repository = FileWordAudioRepository(config.project_root / "audio_cache")
     return DefaultSpeechService(
         primary_engine=primary,
         fallback_engine=fallback,
         lru_cache_size=config.speech.lru_cache_size,
-        word_store=word_store,
+        word_repository=word_repository,
         max_concurrency=config.speech.max_concurrency,
         request_timeout_seconds=config.speech.request_timeout_seconds,
     )

@@ -118,7 +118,7 @@ class TestConfig(unittest.TestCase):
             self.assertIn("中文速查", prompt)
 
     def test_engineering_and_business_grounding_configs_are_separated(self) -> None:
-        """测试工程配置 ``config.toml`` 与业务渠道配置 ``grounding_sources.toml`` 独立加载并支持模板回退。"""
+        """测试工程配置 ``config.toml``、公开业务渠道 ``grounding_sources.toml`` 与 ``.env`` 离线文件路径彻底分离。"""
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
             (root / "config.toml").write_text(
@@ -131,36 +131,31 @@ class TestConfig(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            (root / "grounding_sources.example.toml").write_text(
-                (
-                    "[[sources]]\n"
-                    "id = 'wiktionary'\n"
-                    "name = 'Wiktionary'\n"
-                    "provider = 'wiktionary'\n"
-                    "online_url = 'https://en.wiktionary.org/w/api.php'\n"
-                ),
-                encoding="utf-8",
-            )
-            # 无本机 grounding_sources.toml 时自动回退 *.example.toml
-            cfg_fallback = load_app_config(root, require_api_key=False)
-            self.assertEqual(cfg_fallback.grounding.timeout_seconds, 8.0)
-            self.assertEqual(len(cfg_fallback.grounding_sources), 1)
-            self.assertEqual(cfg_fallback.grounding_sources[0].offline_path, "")
-
-            # 存在本机 grounding_sources.toml 时优先加载本机业务配置
             (root / "grounding_sources.toml").write_text(
                 (
                     "[[sources]]\n"
                     "id = 'wiktionary'\n"
                     "name = 'Wiktionary'\n"
                     "provider = 'wiktionary'\n"
-                    "offline_path = 'F:\\dicts'\n"
+                    "offline_path_env = 'WIKTIONARY_OFFLINE_PATH'\n"
                     "online_url = 'https://en.wiktionary.org/w/api.php'\n"
                 ),
                 encoding="utf-8",
             )
-            cfg_local = load_app_config(root, require_api_key=False)
-            self.assertEqual(cfg_local.grounding_sources[0].offline_path, r"F:\dicts")
+            (root / ".env").write_text(
+                "WIKTIONARY_OFFLINE_PATH=F:\\dicts\\en-en\\en-en.ifo\n",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"WIKTIONARY_OFFLINE_PATH": ""}, clear=False):
+                cfg = load_app_config(root, require_api_key=False)
+                self.assertEqual(cfg.grounding.timeout_seconds, 8.0)
+                self.assertEqual(len(cfg.grounding_sources), 1)
+                src = cfg.grounding_sources[0]
+                self.assertEqual(src.offline_path_env, "WIKTIONARY_OFFLINE_PATH")
+                self.assertEqual(
+                    cfg.get_secret(src.offline_path_env),
+                    r"F:\dicts\en-en\en-en.ifo",
+                )
 
     def test_grounding_config_rejects_duplicate_source_id(self) -> None:
         """测试业务数据源配置文件中出现重复渠道 id 时抛出 ``ConfigError``。"""

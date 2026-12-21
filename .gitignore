@@ -8,9 +8,8 @@ vocab_key
 vocab_key.*
 !vocab_key.example
 
-# 本地个人工程配置与业务数据源配置（仅提交 *.example.toml 模板）
+# 本地个人工程配置（仅提交模板 config.example.toml；公开数据源 grounding_sources.toml 直接入库）
 config.toml
-grounding_sources.toml
 
 # 本地 TTS 模型权重与单词音频缓存（运行按需下载/生成）
 models/

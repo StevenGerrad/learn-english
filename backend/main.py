@@ -1,35 +1,25 @@
-"""learn-english 命令行与桌面后台启动入口。
+"""learn-english 跨平台命令行与桌面后台启动入口。
 
-支持通过项目根目录 ``launch.vbs``（携带唯一 ``--app-id learn-english`` 标识）
-双击静默拉起桌面悬浮窗模式；重复启动时通过内核命名事件与 ``--app-id`` 唯一标识
-安全接管旧实例，若接管失败则严格报错退出，绝不产生重复后台进程。
+- Windows 下继续通过项目根目录 ``launch.vbs``（携带 ``--app-id learn-english``）双击无黑框启动；
+- macOS 下未来接入 ``backend.desktop.macos`` 后共用同一启动主流程；
+- ``--server-only`` 模式不依赖任何桌面原生模块，可在任意操作系统直接启动后端与前端页面。
 """
 
 from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
-import os
 from pathlib import Path
-import time
 
 import uvicorn
 
 from backend.api.app import create_app
 from backend.common.config import load_app_config
 from backend.common.logging import get_logger, setup_logging
+from backend.desktop.factory import create_desktop_platform
 from backend.desktop.launcher import DesktopApp
-from backend.desktop.single_instance import (
-    SingleInstanceGuard,
-    show_info_dialog,
-    signal_existing_instance_shutdown,
-    terminate_instances_by_app_id,
-)
 
 _LOGGER = get_logger(__name__)
-
-#: 默认命名退出事件名称
-_SHUTDOWN_EVENT_NAME = "Local\\learn-english-shutdown-event"
 
 
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -57,44 +47,8 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _acquire_with_takeover(guard: SingleInstanceGuard, *, app_id: str) -> bool:
-    """获取单实例锁；若已有旧实例运行，依次尝试优雅信号与 ``--app-id`` 强杀接管。
-
-    :param guard: 单实例互斥锁保护器。
-    :param app_id: 唯一命令行标识（默认 ``"learn-english"``）。
-    :returns: 成功独占主实例锁返回 ``True``；任何阶段抢占失败均返回 ``False``。
-    """
-    if guard.acquire():
-        return True
-
-    # 1. 优先通过 Win32 命名事件通知旧实例优雅注销热键/托盘并释放互斥锁
-    if signal_existing_instance_shutdown(_SHUTDOWN_EVENT_NAME):
-        _LOGGER.info("已向旧实例发送优雅退出信号，等待互斥锁释放")
-        deadline = time.monotonic() + 2.5
-        while time.monotonic() < deadline:
-            if guard.acquire():
-                return True
-            time.sleep(0.1)
-
-    # 2. 若旧实例未响应或未监听事件，则按 --app-id 唯一命令行标识精准终止旧进程
-    _LOGGER.info("准备按唯一标识 --app-id=%s 清理旧后台实例", app_id)
-    killed = terminate_instances_by_app_id(
-        app_id,
-        exclude_pids={os.getpid(), os.getppid()},
-        timeout_seconds=2.0,
-    )
-    if killed > 0:
-        deadline = time.monotonic() + 1.5
-        while time.monotonic() < deadline:
-            if guard.acquire():
-                return True
-            time.sleep(0.1)
-
-    return False
-
-
 def main(argv: Sequence[str] | None = None) -> None:
-    """加载配置并按指定模式启动 learn-english 应用。
+    """加载配置并按指定模式与当前操作系统多态启动 learn-english 应用。
 
     :param argv: 可选命令行参数列表。
     """
@@ -123,28 +77,28 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
         return
 
-    guard = SingleInstanceGuard()
-    if not _acquire_with_takeover(guard, app_id=args.app_id):
+    platform = create_desktop_platform(config)
+    if not platform.single_instance.acquire_with_takeover(app_id=args.app_id):
         _LOGGER.error("抢占旧实例失败，严格拒绝启动重复进程")
-        show_info_dialog(
+        platform.single_instance.show_alert(
             "learn-english 启动失败",
             "无法结束此前正在运行的 learn-english 实例，为防止本机产生重复后台进程已中止启动。\n"
-            "请在任务管理器中结束残留的 pythonw.exe 后重试。",
+            "请在系统进程管理器中结束残留进程后重试。",
             is_error=True,
         )
         return
 
     try:
-        DesktopApp(config).run()
+        DesktopApp(config, platform=platform).run()
     except Exception as exc:
         _LOGGER.exception("桌面端启动或运行发生未预期异常")
-        show_info_dialog(
+        platform.single_instance.show_alert(
             "learn-english 启动失败",
-            f"启动或运行异常：{exc}\n\n详细日志已保存至：{log_file}",
+            f"启动或运行异常：{exc}\n\n详细日志目录：{project_root / 'logs'}",
             is_error=True,
         )
     finally:
-        guard.release()
+        platform.single_instance.release()
 
 
 if __name__ == "__main__":

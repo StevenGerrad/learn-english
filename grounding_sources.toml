@@ -1,0 +1,37 @@
+# learn-english 权威外部词典业务数据源配置（公开配置，可直接纳入 Git 版本控制）
+# 说明：
+# - 本文件仅声明公开词典渠道、公开 API 地址模板，以及环境变量/密钥的「引用名称」；
+# - 敏感 Access Key（如 MERRIAM_WEBSTER_API_KEY）与本机私有离线词典文件路径（如 WIKTIONARY_OFFLINE_PATH）
+#   统一存放在被 .gitignore 排除的 .env 文件中，切勿将明文密钥或本机磁盘路径直接写入本文件；
+# - 工程运行开关、超时与倒计时等参数位于 config.example.toml / config.toml 的 [grounding] 配置节。
+
+# 渠道 1：Wiktionary（同一词典：在 .env 配置了离线词典文件路径时优先本地毫秒级读取，异常或未命中时自动走线上兜底）
+[[sources]]
+id = "wiktionary"
+name = "Wiktionary"
+provider = "wiktionary"
+enabled = true
+# 引用 .env 中的本机离线词典具体文件路径变量名（精确到 .ifo 或 .dict.dz 文件；未配置时自动直接走线上接口）
+offline_path_env = "WIKTIONARY_OFFLINE_PATH"
+online_url = "https://en.wiktionary.org/w/api.php"
+api_key_name = ""
+
+# 渠道 2：Merriam-Webster 韦氏权威词典（纯在线，含权威词源；在 .env 填入 MERRIAM_WEBSTER_API_KEY 后自动启用）
+[[sources]]
+id = "merriam_webster"
+name = "Merriam-Webster"
+provider = "merriam_webster"
+enabled = true
+offline_path_env = ""
+online_url = "https://www.dictionaryapi.com/api/v3/references/collegiate/json/{word}"
+api_key_name = "MERRIAM_WEBSTER_API_KEY"
+
+# 渠道 3：FreeDictionaryAPI（纯在线免费免密钥公开源，提供 RP/US IPA 与结构化义项交叉核验）
+[[sources]]
+id = "freedictionaryapi"
+name = "FreeDictionaryAPI"
+provider = "freedictionaryapi"
+enabled = true
+offline_path_env = ""
+online_url = "https://freedictionaryapi.com/api/v1/entries/en/{word}"
+api_key_name = ""

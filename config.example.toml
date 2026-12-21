@@ -110,7 +110,7 @@ port = 18765
 [grounding]
 # 是否启用首轮生成后的后台防幻觉核验与权威内容补充
 enabled = true
-# 外部词典业务渠道配置文件路径（相对项目根目录；优先读该文件，不存在则回退 *.example.toml）
+# 外部词典业务渠道公开配置文件路径（相对项目根目录）
 sources_file = "grounding_sources.toml"
 # 单个外部在线词典接口超时时间（秒）
 timeout_seconds = 6.0

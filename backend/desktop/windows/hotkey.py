@@ -1,4 +1,4 @@
-"""Windows 全局热键解析与监听模块。"""
+"""Windows 桌面适配层：基于 Win32 ``RegisterHotKey`` 的全局热键监听实现。"""
 
 from __future__ import annotations
 
@@ -23,9 +23,10 @@ _MOD_NOREPEAT = 0x4000
 _WM_HOTKEY = 0x0312
 _WM_QUIT = 0x0012
 
-#: 常见修饰键别名映射
+#: 常见修饰键别名映射（同时兼容跨平台 ``option`` 别名）
 _MODIFIER_MAP = {
     "alt": _MOD_ALT,
+    "option": _MOD_ALT,
     "ctrl": _MOD_CONTROL,
     "control": _MOD_CONTROL,
     "shift": _MOD_SHIFT,
@@ -46,9 +47,6 @@ _SPECIAL_VK_MAP = {
 
 def parse_hotkey(hotkey: str) -> tuple[int, int]:
     """将文本格式的热键组合解析为 Win32 ``(modifiers, vk_code)`` 二元组。
-
-    支持 ``alt+q``、``ctrl+shift+d``、``win+f2`` 等常见组合，并自动附加
-    ``MOD_NOREPEAT`` 防止长按热键连续重复触发。
 
     :param hotkey: 热键字符串，例如 ``"alt+q"``。
     :returns: ``(Win32 修饰键位掩码, 虚拟键码)``。
@@ -75,19 +73,18 @@ def parse_hotkey(hotkey: str) -> tuple[int, int]:
     return modifiers, vk_code
 
 
-class GlobalHotkeyListener:
-    """在独立后台线程中注册并监听 Windows 全局热键。"""
+class WindowsHotkeyAdapter:
+    """在独立后台线程中注册并监听 Windows 全局热键（遵守 :class:`HotkeyPort` 协议）。"""
 
     def __init__(self, hotkey: str, callback: Callable[[], None]) -> None:
-        """初始化全局热键监听器。
+        """初始化 Windows 全局热键监听器。
 
         :param hotkey: 热键组合字符串，例如 ``"alt+q"``。
         :param callback: 热键按下时执行的无参回调函数。
         """
-        #: 解析后的 Win32 修饰键掩码
-        #: 解析后的 Win32 虚拟键码
+        #: 解析后的 Win32 修饰键掩码与虚拟键码
         self._modifiers, self._vk_code = parse_hotkey(hotkey)
-        #: 热键文本描述（用于日志输出）
+        #: 热键文本描述
         self._hotkey = hotkey
         #: 热键触发回调
         self._callback = callback
@@ -95,11 +92,11 @@ class GlobalHotkeyListener:
         self._hotkey_id = 1
         #: 后台消息循环线程
         self._thread: threading.Thread | None = None
-        #: 后台消息循环线程的 Win32 线程 ID（用于 PostThreadMessageW 唤醒退出）
+        #: 后台消息循环线程的 Win32 线程 ID
         self._thread_id: int = 0
         #: 通知启动方注册结果已就绪的事件
         self._ready_event = threading.Event()
-        #: 后台线程注册热键失败时保存的异常信息
+        #: 注册热键失败时的异常描述
         self._start_error: str | None = None
 
     def _run_message_loop(self) -> None:
@@ -110,12 +107,14 @@ class GlobalHotkeyListener:
 
         if not user32.RegisterHotKey(None, self._hotkey_id, self._modifiers, self._vk_code):
             err_code = kernel32.GetLastError()
-            self._start_error = f"注册全局热键 '{self._hotkey}' 失败（Win32 错误码 {err_code}），可能已被其他软件占用。"
+            self._start_error = (
+                f"注册全局热键 '{self._hotkey}' 失败（Win32 错误码 {err_code}），可能已被其他软件占用。"
+            )
             self._ready_event.set()
             return
 
         self._ready_event.set()
-        _LOGGER.info("全局热键已注册: %s", self._hotkey)
+        _LOGGER.info("Windows 全局热键已注册: %s", self._hotkey)
 
         msg = wintypes.MSG()
         try:
@@ -129,7 +128,7 @@ class GlobalHotkeyListener:
                 user32.DispatchMessageW(ctypes.byref(msg))
         finally:
             user32.UnregisterHotKey(None, self._hotkey_id)
-            _LOGGER.info("全局热键已注销: %s", self._hotkey)
+            _LOGGER.info("Windows 全局热键已注销: %s", self._hotkey)
 
     def start(self) -> None:
         """启动后台热键监听线程并等待注册结果。
@@ -143,7 +142,7 @@ class GlobalHotkeyListener:
         self._start_error = None
         self._thread = threading.Thread(
             target=self._run_message_loop,
-            name="learn-english-hotkey",
+            name="learn-english-hotkey-win",
             daemon=True,
         )
         self._thread.start()

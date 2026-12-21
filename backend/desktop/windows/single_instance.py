@@ -1,19 +1,24 @@
-"""Windows 单实例互斥锁、内核命名退出事件与按唯一命令行标识清理旧实例工具。"""
+"""Windows 桌面适配层：单实例互斥锁、内核命名退出事件、``--app-id`` 清理与原生提示弹窗实现。"""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 import ctypes
 from ctypes import wintypes
 import json
 import os
-import re
 import subprocess
 import threading
+import time
 
 from backend.common.logging import get_logger
+from backend.desktop.process_utils import filter_matching_pids
 
 _LOGGER = get_logger(__name__)
+
+#: 默认命名互斥体与命名退出事件名称
+_DEFAULT_MUTEX_NAME = "Local\\learn-english-desktop-singleton"
+_DEFAULT_SHUTDOWN_EVENT_NAME = "Local\\learn-english-shutdown-event"
 
 #: Win32 互斥体已存在错误码
 _ERROR_ALREADY_EXISTS = 183
@@ -29,12 +34,17 @@ _EVENT_MODIFY_STATE = 0x0002
 _INFINITE = 0xFFFFFFFF
 _WAIT_OBJECT_0 = 0x00000000
 
-# 显式声明 64 位安全的 Win32 HANDLE 返回值与参数类型，防止 64 位句柄被截断
+# 显式声明 64 位安全的 Win32 HANDLE 返回值与参数类型
 _WIN_KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
 _WIN_KERNEL32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
 _WIN_KERNEL32.CreateMutexW.restype = wintypes.HANDLE
 
-_WIN_KERNEL32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+_WIN_KERNEL32.CreateEventW.argtypes = [
+    ctypes.c_void_p,
+    wintypes.BOOL,
+    wintypes.BOOL,
+    wintypes.LPCWSTR,
+]
 _WIN_KERNEL32.CreateEventW.restype = wintypes.HANDLE
 
 _WIN_KERNEL32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
@@ -62,8 +72,6 @@ _WIN_KERNEL32.CloseHandle.restype = wintypes.BOOL
 def show_info_dialog(title: str, message: str, *, is_error: bool = False) -> None:
     """使用 Win32 ``MessageBoxW`` 弹出图形化提示框。
 
-    适用于通过 ``pythonw.exe`` 无控制台后台启动时向用户报告异常信息。
-
     :param title: 弹窗标题。
     :param message: 弹窗正文内容。
     :param is_error: 为 ``True`` 时显示错误图标，否则显示信息图标。
@@ -73,7 +81,7 @@ def show_info_dialog(title: str, message: str, *, is_error: bool = False) -> Non
 
 
 def signal_existing_instance_shutdown(
-    event_name: str = "Local\\learn-english-shutdown-event",
+    event_name: str = _DEFAULT_SHUTDOWN_EVENT_NAME,
 ) -> bool:
     """向正在运行的旧实例发送内核命名事件信号，请求其优雅注销热键与托盘并退出。
 
@@ -87,31 +95,6 @@ def signal_existing_instance_shutdown(
         return bool(_WIN_KERNEL32.SetEvent(handle))
     finally:
         _WIN_KERNEL32.CloseHandle(handle)
-
-
-def filter_matching_pids(
-    process_rows: Sequence[tuple[int, str]],
-    app_id: str,
-    exclude_pids: set[int],
-) -> list[int]:
-    """从进程列表中筛选携带指定 ``--app-id`` 唯一标识的目标 PID。
-
-    精确匹配 ``--app-id <app_id>`` 或 ``--app-id=<app_id>``，并严格排除当前进程及其父进程，
-    避免误伤同一台机器上运行的其他 Python 项目（如 ``avatar-agent``）。
-
-    :param process_rows: 由 ``(进程 PID, 命令行字符串)`` 组成的列表。
-    :param app_id: 唯一应用标识名称（例如 ``"learn-english"``）。
-    :param exclude_pids: 需要排除的 PID 集合（如当前进程与父壳进程）。
-    :returns: 匹配到的待清理进程 PID 列表。
-    """
-    pattern = re.compile(rf"--app-id(?:=|\s+){re.escape(app_id)}(?:\s|$)")
-    matched: list[int] = []
-    for pid, cmdline in process_rows:
-        if pid <= 0 or pid in exclude_pids or not cmdline:
-            continue
-        if pattern.search(cmdline):
-            matched.append(pid)
-    return matched
 
 
 def _query_python_processes() -> list[tuple[int, str]]:
@@ -200,7 +183,7 @@ def terminate_instances_by_app_id(
 class ShutdownEventListener:
     """监听 Win32 内核命名退出事件，实现零 PID 文件的优雅重启。"""
 
-    def __init__(self, event_name: str = "Local\\learn-english-shutdown-event") -> None:
+    def __init__(self, event_name: str = _DEFAULT_SHUTDOWN_EVENT_NAME) -> None:
         """初始化命名退出事件监听器。
 
         :param event_name: Windows 内核命名事件名称。
@@ -217,7 +200,7 @@ class ShutdownEventListener:
     def start(self, on_shutdown: Callable[[], None]) -> None:
         """创建命名事件并在后台守护线程等待外部重启信号。
 
-        :param on_shutdown: 收到外部退出信号时触发的回调（通常为 ``DesktopApp._shutdown``）。
+        :param on_shutdown: 收到外部退出信号时触发的回调。
         """
         if self._handle is not None:
             return
@@ -225,7 +208,6 @@ class ShutdownEventListener:
         handle = _WIN_KERNEL32.CreateEventW(None, True, False, self._event_name)
         if not handle:
             return
-        # 清理可能残留的旧触发态，确保仅响应后续的新重启信号
         _WIN_KERNEL32.ResetEvent(handle)
         self._handle = handle
         self._stopping = False
@@ -248,7 +230,6 @@ class ShutdownEventListener:
         """停止监听并释放内核事件句柄。"""
         self._stopping = True
         if self._handle is not None:
-            # 唤醒阻塞在 WaitForSingleObject 的等待线程后再关闭句柄
             _WIN_KERNEL32.SetEvent(self._handle)
             if self._thread is not None and self._thread.is_alive():
                 self._thread.join(timeout=1.0)
@@ -257,25 +238,22 @@ class ShutdownEventListener:
 
 
 class SingleInstanceGuard:
-    """基于 Win32 命名互斥体的单实例保护器。
+    """基于 Win32 命名互斥体的单实例保护器。"""
 
-    保证同一台机器上同一时间绝不会运行两个 ``learn-english`` 后台实例。
-    """
-
-    def __init__(self, mutex_name: str = "Local\\learn-english-desktop-singleton") -> None:
+    def __init__(self, mutex_name: str = _DEFAULT_MUTEX_NAME) -> None:
         """初始化单实例互斥锁保护器。
 
         :param mutex_name: Windows 内核命名互斥体名称。
         """
         #: 内核命名互斥体名称
         self._mutex_name = mutex_name
-        #: 当前进程持有的互斥体句柄（未持有时为 ``None``）
+        #: 当前进程持有的互斥体句柄
         self._handle: wintypes.HANDLE | None = None
 
     def acquire(self) -> bool:
         """尝试获取全局单实例互斥锁。
 
-        :returns: 成功抢占主实例返回 ``True``；若已有实例运行则立即释放句柄并返回 ``False``。
+        :returns: 成功抢占主实例返回 ``True``；已有实例运行返回 ``False``。
         """
         if self._handle is not None:
             return True
@@ -287,7 +265,6 @@ class SingleInstanceGuard:
         if not handle:
             return False
 
-        # 若互斥体在本次调用前已存在，则说明已有后台实例正在运行
         if last_error == _ERROR_ALREADY_EXISTS:
             _WIN_KERNEL32.CloseHandle(handle)
             return False
@@ -302,17 +279,95 @@ class SingleInstanceGuard:
             self._handle = None
 
     def __enter__(self) -> bool:
-        """支持 ``with`` 上下文管理器进入时尝试获取锁。
+        """支持 ``with`` 上下文进入时获取锁。
 
         :returns: 是否成功获取主实例锁。
         """
         return self.acquire()
 
     def __exit__(self, _exc_type: object, _exc_val: object, _exc_tb: object) -> None:
-        """退出上下文时自动释放互斥体句柄。
+        """退出上下文时释放互斥体句柄。
 
-        :param _exc_type: 异常类型（未使用）。
-        :param _exc_val: 异常实例（未使用）。
-        :param _exc_tb: 异常回溯（未使用）。
+        :param _exc_type: 异常类型。
+        :param _exc_val: 异常实例。
+        :param _exc_tb: 异常回溯。
         """
         self.release()
+
+
+class WindowsSingleInstanceAdapter:
+    """组合互斥锁、命名退出事件与 ``--app-id`` 清理的 Windows 单实例端口实现。"""
+
+    def __init__(
+        self,
+        *,
+        mutex_name: str = _DEFAULT_MUTEX_NAME,
+        shutdown_event_name: str = _DEFAULT_SHUTDOWN_EVENT_NAME,
+    ) -> None:
+        """初始化 Windows 单实例适配器。
+
+        :param mutex_name: 命名互斥体名称。
+        :param shutdown_event_name: 命名退出事件名称。
+        """
+        #: 单实例互斥锁保护器
+        self._guard = SingleInstanceGuard(mutex_name)
+        #: 命名退出事件名称
+        self._shutdown_event_name = shutdown_event_name
+        #: 命名退出事件监听器
+        self._listener = ShutdownEventListener(shutdown_event_name)
+
+    def acquire_with_takeover(self, *, app_id: str) -> bool:
+        """获取单实例锁；若已有旧实例运行，依次尝试优雅信号与 ``--app-id`` 强杀接管。
+
+        :param app_id: 唯一命令行标识（默认 ``"learn-english"``）。
+        :returns: 成功独占主实例锁返回 ``True``，抢占失败返回 ``False``。
+        """
+        if self._guard.acquire():
+            return True
+
+        if signal_existing_instance_shutdown(self._shutdown_event_name):
+            _LOGGER.info("已向旧实例发送优雅退出信号，等待互斥锁释放")
+            deadline = time.monotonic() + 2.5
+            while time.monotonic() < deadline:
+                if self._guard.acquire():
+                    return True
+                time.sleep(0.1)
+
+        _LOGGER.info("准备按唯一标识 --app-id=%s 清理旧后台实例", app_id)
+        killed = terminate_instances_by_app_id(
+            app_id,
+            exclude_pids={os.getpid(), os.getppid()},
+            timeout_seconds=2.0,
+        )
+        if killed > 0:
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline:
+                if self._guard.acquire():
+                    return True
+                time.sleep(0.1)
+
+        return False
+
+    def start_shutdown_listener(self, on_shutdown: Callable[[], None]) -> None:
+        """开始监听来自后续新实例发起的优雅退出事件。
+
+        :param on_shutdown: 收到退出事件时的清理回调。
+        """
+        self._listener.start(on_shutdown)
+
+    def stop_shutdown_listener(self) -> None:
+        """停止退出事件监听器。"""
+        self._listener.stop()
+
+    def release(self) -> None:
+        """释放单实例互斥锁。"""
+        self._guard.release()
+
+    def show_alert(self, title: str, message: str, *, is_error: bool = False) -> None:
+        """弹出 Win32 原生对话框。
+
+        :param title: 对话框标题。
+        :param message: 对话框正文。
+        :param is_error: 是否使用错误图标。
+        """
+        show_info_dialog(title, message, is_error=is_error)

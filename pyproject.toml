@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "learn-english"
 version = "0.1.0"
-description = "轻量级开源英语原生划词学习桌面助手"
+description = "轻量级开源英语原生划词学习桌面助手（支持 Windows / 预留 macOS 多态交互层）"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.12"
@@ -15,9 +15,14 @@ dependencies = [
     "httpx>=0.28.0",
     "edge-tts>=7.0.0",
     "pywebview>=5.3.0",
-    "pystray>=0.19.5",
-    "pillow>=11.0.0",
-    "comtypes>=1.4.0",
+    # Windows 原生桌面适配依赖
+    "comtypes>=1.4.0; sys_platform == 'win32'",
+    "pystray>=0.19.5; sys_platform == 'win32'",
+    "pillow>=11.0.0; sys_platform == 'win32'",
+    # macOS 原生桌面适配依赖（在 Mac 设备执行 pip install 时自动安装）
+    "pyobjc-framework-Cocoa>=10.0; sys_platform == 'darwin'",
+    "pyobjc-framework-Quartz>=10.0; sys_platform == 'darwin'",
+    "pyobjc-framework-ApplicationServices>=10.0; sys_platform == 'darwin'",
 ]
 
 [project.optional-dependencies]

@@ -1,4 +1,4 @@
-"""Windows 系统托盘图标与菜单控制模块。"""
+"""Windows 桌面适配层：基于 ``pystray`` 与内存绘制图标的系统托盘实现。"""
 
 from __future__ import annotations
 
@@ -27,22 +27,26 @@ def _create_tray_icon_image() -> Image.Image:
     return image
 
 
-class TrayController:
-    """管理系统托盘图标、右键菜单与后台线程生命周期。"""
+class WindowsTrayAdapter:
+    """Windows 系统托盘控制器（遵守 :class:`TrayPort` 协议）。"""
 
     def __init__(
         self,
         *,
+        hotkey_label: str,
         on_show: Callable[[], None],
         on_hide: Callable[[], None],
         on_quit: Callable[[], None],
     ) -> None:
-        """初始化系统托盘控制器。
+        """初始化 Windows 系统托盘适配器。
 
+        :param hotkey_label: 配置的划词热键描述（展示于托盘悬停提示）。
         :param on_show: 点击「显示学习卡片」时的回调。
         :param on_hide: 点击「隐藏窗口」时的回调。
         :param on_quit: 点击「退出」时的回调。
         """
+        #: 悬停提示中的热键名称
+        self._hotkey_label = hotkey_label
         #: 显示窗口回调
         self._on_show = on_show
         #: 隐藏窗口回调
@@ -55,7 +59,7 @@ class TrayController:
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
-        """在后台守护线程中启动系统托盘图标。"""
+        """在后台守护线程中启动 Windows 系统托盘图标。"""
         if self._icon is not None:
             return
 
@@ -68,16 +72,16 @@ class TrayController:
         self._icon = pystray.Icon(
             name="learn-english",
             icon=_create_tray_icon_image(),
-            title="learn-english · Alt+Q 划词",
+            title=f"learn-english · {self._hotkey_label.upper()} 划词",
             menu=menu,
         )
         self._thread = threading.Thread(
             target=self._icon.run,
-            name="learn-english-tray",
+            name="learn-english-tray-win",
             daemon=True,
         )
         self._thread.start()
-        _LOGGER.info("系统托盘已启动")
+        _LOGGER.info("Windows 系统托盘已启动")
 
     def stop(self) -> None:
         """停止系统托盘图标并释放线程资源。"""

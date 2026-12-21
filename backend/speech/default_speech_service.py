@@ -13,7 +13,8 @@ from backend.common.errors import ExternalServiceError, SpeechTimeoutError, Vali
 from backend.common.logging import get_logger, reset_trace_id, set_trace_id
 from backend.speech.dto.speech_service_dto import SpeakParam, SpeechAudioResult
 from backend.speech.speech_service import SpeechEngine
-from backend.speech.word_audio_store import WordAudioStore, extract_persistable_word
+from backend.speech.word_persistence_policy import extract_persistable_word
+from backend.storage.word_audio_repository import WordAudioRepository
 
 _LOGGER = get_logger(__name__)
 
@@ -72,7 +73,7 @@ class DefaultSpeechService:
         *,
         fallback_engine: SpeechEngine | None = None,
         lru_cache_size: int = 64,
-        word_store: WordAudioStore | None = None,
+        word_repository: WordAudioRepository | None = None,
         max_concurrency: int = 3,
         request_timeout_seconds: float = 3.0,
         persist_workers: int = 2,
@@ -82,7 +83,7 @@ class DefaultSpeechService:
         :param primary_engine: 首选语音合成引擎（默认本地 Kokoro）。
         :param fallback_engine: 可选兜底语音引擎，默认 ``None``。
         :param lru_cache_size: 进程内存 LRU 缓存容量上限（``0`` 表示禁用缓存）。
-        :param word_store: 可选单词音频磁盘持久化仓库（仅持久化单个英文单词）。
+        :param word_repository: 可选存储层单词音频仓储接口（仅持久化单个英文单词）。
         :param max_concurrency: 最大并发合成 Worker 数（默认 ``3``）。
         :param request_timeout_seconds: 用户主动点击的默认阻塞超时秒数（默认 ``3.0``）。
         :param persist_workers: 异步写盘线程池最大并发数。
@@ -93,8 +94,8 @@ class DefaultSpeechService:
         self._fallback_engine = fallback_engine
         #: 内存 LRU 缓存最大条数
         self._lru_cache_size = max(0, lru_cache_size)
-        #: 单词级本地持久化仓库
-        self._word_store = word_store
+        #: 存储层单词音频持久化仓储
+        self._word_repository = word_repository
         #: 最大并发合成 Worker 数
         self._max_concurrency = max(1, max_concurrency)
         #: 默认请求等待超时时间（秒）
@@ -191,20 +192,19 @@ class DefaultSpeechService:
         :param trace_id: 当前请求链路标识。
         :returns: 命中磁盘持久化时返回结果对象；否则返回 ``None``。
         """
-        if self._word_store is None or abs(speed - 1.0) > 1e-6:
+        if self._word_repository is None or abs(speed - 1.0) > 1e-6:
             return None
         word = extract_persistable_word(normalized_text)
         if word is None:
             return None
 
-        loaded = self._word_store.load(word, accent)
-        if loaded is None:
+        stored = self._word_repository.load(word, accent)
+        if stored is None:
             return None
 
-        audio_bytes, media_type = loaded
         result = SpeechAudioResult(
-            audio_bytes=audio_bytes,
-            media_type=media_type,
+            audio_bytes=stored.audio_bytes,
+            media_type=stored.media_type,
             engine="disk",
             cache_hit=True,
             trace_id=trace_id,
@@ -226,18 +226,18 @@ class DefaultSpeechService:
         :param speed: 语速倍率。
         :param result: 新合成的音频结果。
         """
-        if self._word_store is None or abs(speed - 1.0) > 1e-6:
+        if self._word_repository is None or abs(speed - 1.0) > 1e-6:
             return
         word = extract_persistable_word(normalized_text)
         if word is None:
             return
 
-        store = self._word_store
+        repo = self._word_repository
 
         def _persist_task() -> None:
             """执行单次单词音频原子写盘任务。"""
             try:
-                path = store.save(word, accent, result.audio_bytes, result.media_type)
+                path = repo.save(word, accent, result.audio_bytes, result.media_type)
                 _LOGGER.debug("单词音频已异步持久化: word=%s, path=%s", word, path)
             except Exception:
                 _LOGGER.warning("单词音频异步持久化失败: word=%s", word, exc_info=True)

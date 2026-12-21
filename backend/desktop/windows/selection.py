@@ -1,24 +1,24 @@
-"""Windows 多策略划词选区与上下文语境读取模块（UIA + PDF 无痕剪贴板还原）。
+"""Windows 桌面适配层：基于 UI Automation 与无痕剪贴板还原的多策略划词取词实现。
 
-参考开源项目 ``pot-desktop``（``pot-app/Selection``）的 Windows 双策略实践，并扩展
-无感上下文语境读取能力：
-1. 普通网页、Word、编辑器优先通过 Windows UI Automation 一次性读取选中文本及
-   同一段落内前后最多 30 个完整词的语境（零接触剪贴板、零光标抖动）；
-2. 针对 Edge / Chromium 内置 PDF 阅读器，采用「无痕剪贴板还原取得 100% 精准选中词 +
-   静默 UIA 扩展读取局部段落并用选中词锚定校验」的组合方案，既规避 Edge PDFium
-   选区偏移 Bug，又能无感附带真实上下文语境（并用 ``[[选中词]]`` 精确标记目标词）。
+同段落前后 ±30 词语境裁剪与 ``[[target]]`` 锚定统一委托给服务层
+:mod:`backend.lookup.context_extractor`，本模块仅封装 Windows 原生取词与剪贴板交互。
 """
 
 from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
-from dataclasses import dataclass
-import re
 import time
-from typing import Any, Protocol
+from typing import Any
 
 from backend.common.logging import get_logger
+from backend.desktop.platform_port import SelectionPort
+from backend.lookup.context_extractor import (
+    DEFAULT_CONTEXT_WORD_WINDOW,
+    SelectionSnapshot,
+    extract_context_window,
+    is_pdf_window_title,
+)
 
 _LOGGER = get_logger(__name__)
 
@@ -30,19 +30,6 @@ _UIA_TEXT_PATTERN2_ID = 10024
 _UIA_ENDPOINT_START = 0
 _UIA_ENDPOINT_END = 1
 _UIA_TEXT_UNIT_WORD = 2
-
-#: 默认向选中词前后各扩展的最大完整词数（遇段落换行即停止）
-DEFAULT_CONTEXT_WORD_WINDOW = 30
-
-#: 识别 PDF 阅读器窗口标题的关键词集合（小写匹配）
-_PDF_TITLE_KEYWORDS = (
-    ".pdf",
-    "adobe acrobat",
-    "foxit",
-    "sumatrapdf",
-    "pdf viewer",
-    "pdf阅读",
-)
 
 #: Win32 剪贴板与键盘输入常量
 _CF_UNICODETEXT = 13
@@ -57,20 +44,8 @@ _VK_LCONTROL = 0xA2
 _VK_C = 0x43
 
 
-@dataclass(frozen=True)
-class SelectionResult:
-    """划词取词结果，包含精准选中文本与可选上下文语境。"""
-
-    #: 用户选中的核心英文单词、短语或句子
-    text: str
-    #: 选中文本所在的同段落前后语境（前后最多各 30 词，并以 ``[[...]]`` 标出选中词）
-    context_sentence: str | None = None
-    #: 来源窗口标题提示（可选）
-    source_hint: str | None = None
-
-
 class _MOUSEINPUT(ctypes.Structure):
-    """Win32 ``MOUSEINPUT`` 结构体定义（用于对齐 64 位 ``INPUT`` 联合体至 40 字节）。"""
+    """Win32 ``MOUSEINPUT`` 结构体定义（对齐 64 位 ``INPUT`` 联合体至 40 字节）。"""
 
     _fields_ = [
         ("dx", wintypes.LONG),
@@ -105,7 +80,7 @@ class _HARDWAREINPUT(ctypes.Structure):
 
 
 class _INPUT_UNION(ctypes.Union):
-    """Win32 ``INPUT`` 完整联合体（必须包含 ``mi``，否则 64 位 ``sizeof(INPUT)`` 不足 40 字节）。"""
+    """Win32 ``INPUT`` 完整联合体（必须包含 ``mi`` 以保证 Win64 下 sizeof 为 40 字节）。"""
 
     _fields_ = [
         ("mi", _MOUSEINPUT),
@@ -123,7 +98,7 @@ class _INPUT(ctypes.Structure):
     ]
 
 
-# 显式声明 64 位安全的 Win32 API 签名，避免指针与句柄被 ctypes 默认 c_int 截断
+# 显式声明 64 位安全的 Win32 API 签名
 _USER32 = ctypes.WinDLL("user32", use_last_error=True)
 _KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
@@ -185,38 +160,8 @@ _KERNEL32.GlobalUnlock.argtypes = [ctypes.c_void_p]
 _KERNEL32.GlobalUnlock.restype = wintypes.BOOL
 
 
-class SelectionReader(Protocol):
-    """划词选区与语境读取器协议。"""
-
-    def read_selected_text(self) -> str:
-        """仅读取当前前台应用用户选中的英文文本。
-
-        :returns: 去除首尾空白后的选中文本；无法读取或未选中任何文本时返回空字符串。
-        """
-        ...
-
-    def read_selection(self) -> SelectionResult:
-        """读取选中文本以及同段落前后语境。
-
-        :returns: 包含精准选中文本与可选语境的 :class:`SelectionResult`。
-        """
-        ...
-
-
-def is_pdf_window_title(title: str) -> bool:
-    """根据前台窗口标题判断当前是否处于 PDF 阅读场景。
-
-    :param title: 前台活动窗口标题。
-    :returns: 命中 PDF 阅读特征时返回 ``True``，否则返回 ``False``。
-    """
-    lowered = title.strip().lower()
-    if not lowered:
-        return False
-    return any(keyword in lowered for keyword in _PDF_TITLE_KEYWORDS)
-
-
 def get_foreground_window_title() -> str:
-    """获取当前前台活动窗口的标题文本。
+    """获取当前 Windows 前台活动窗口的标题文本。
 
     :returns: 窗口标题字符串；获取失败时返回空字符串。
     """
@@ -229,75 +174,6 @@ def get_foreground_window_title() -> str:
     buf = ctypes.create_unicode_buffer(length + 1)
     _USER32.GetWindowTextW(hwnd, buf, length + 1)
     return buf.value
-
-
-def extract_context_window(
-    surrounding_text: str,
-    selected_text: str,
-    *,
-    window_words: int = DEFAULT_CONTEXT_WORD_WINDOW,
-) -> str | None:
-    """从局部周边文本中提取同段落内选中词前后各 ``window_words`` 个完整词的语境。
-
-    核心规则：
-    1. 遇段落换行（``\\r`` / ``\\n``）即停止扩展，绝不跨段漂移；
-    2. 校验 ``selected_text`` 确实存在于当前段落中，防止 PDF 偏移带来错误语境；
-    3. 使用 ``[[...]]`` 显式标出本次选中的确切词句，让大模型精准感知当前语境焦点。
-
-    :param surrounding_text: UIA 扩展读取到的局部周边文本。
-    :param selected_text: 精准读取到的用户选中文本。
-    :param window_words: 选中文本前后各自最多保留的完整词数（默认 ``30``）。
-    :returns: 标记了 ``[[选中词]]`` 的上下文语境字符串；校验不通过或无有效周边语境时返回 ``None``。
-    """
-    target = selected_text.strip()
-    if not target or not surrounding_text or not surrounding_text.strip():
-        return None
-
-    # 先按段落换行拆行，定位包含目标词且最靠近周边文本中心的那个段落
-    normalized_lines = [line.strip() for line in re.split(r"[\r\n]+", surrounding_text) if line.strip()]
-    if not normalized_lines:
-        return None
-
-    target_pattern = re.compile(re.escape(target), re.IGNORECASE)
-    best_line: str | None = None
-    best_match: re.Match[str] | None = None
-
-    # 优先选包含目标词的段落（多个段落命中时取最中间的一段，更贴合选区中心）
-    mid_idx = len(normalized_lines) / 2.0
-    best_dist = float("inf")
-    for idx, line in enumerate(normalized_lines):
-        matches = list(target_pattern.finditer(line))
-        if not matches:
-            continue
-        dist = abs(idx - mid_idx)
-        if dist < best_dist:
-            best_dist = dist
-            best_line = line
-            # 同段多次出现时取最靠近段落中点的那次匹配
-            line_mid = len(line) / 2.0
-            best_match = min(matches, key=lambda m: abs(((m.start() + m.end()) / 2.0) - line_mid))
-
-    if best_line is None or best_match is None:
-        return None
-
-    before_raw = best_line[: best_match.start()].strip()
-    matched_raw = best_line[best_match.start() : best_match.end()]
-    after_raw = best_line[best_match.end() :].strip()
-
-    before_words = before_raw.split()[-window_words:] if before_raw else []
-    after_words = after_raw.split()[:window_words] if after_raw else []
-
-    # 若前后均无任何额外词，说明上下文与选中文本完全相同，无需重复发送语境
-    if not before_words and not after_words:
-        return None
-
-    parts: list[str] = []
-    if before_words:
-        parts.append(" ".join(before_words))
-    parts.append(f"[[{matched_raw}]]")
-    if after_words:
-        parts.append(" ".join(after_words))
-    return " ".join(parts)
 
 
 def _read_element_selection_and_surrounding(
@@ -339,7 +215,6 @@ def _read_element_selection_and_surrounding(
 
             surrounding = ""
             try:
-                # 克隆选区范围后按词单位前后扩展，完全不影响原应用的真实高亮与光标
                 expanded = first_range.Clone()
                 expanded.MoveEndpointByUnit(_UIA_ENDPOINT_START, _UIA_TEXT_UNIT_WORD, -word_radius)
                 expanded.MoveEndpointByUnit(_UIA_ENDPOINT_END, _UIA_TEXT_UNIT_WORD, word_radius)
@@ -363,7 +238,7 @@ def _walk_and_read(
     max_depth: int = 4,
     word_radius: int = DEFAULT_CONTEXT_WORD_WINDOW + 8,
 ) -> tuple[str, str]:
-    """从起始 UIA 元素起向上遍历父级容器，直到读取到有效选区与周边文本。
+    """从起始 UIA 元素向上遍历父级容器，直到读取到有效选区与周边文本。
 
     :param start_element: 起始 ``IUIAutomationElement``。
     :param walker: UIA ``ControlViewWalker`` 实例。
@@ -423,7 +298,6 @@ class UiaSelectionReader:
             uia = comtypes.client.CreateObject(CUIAutomation, interface=IUIAutomation)
             walker = uia.ControlViewWalker
 
-            # 1. 优先从前台焦点控件读取文本选区与前后语境
             try:
                 focused = uia.GetFocusedElement()
                 text, surrounding = _walk_and_read(
@@ -437,7 +311,6 @@ class UiaSelectionReader:
             except Exception:
                 _LOGGER.debug("从焦点控件读取 UIA 选区失败", exc_info=True)
 
-            # 2. 焦点控件未暴露 TextPattern 时，回退从鼠标下方元素读取
             point = wintypes.POINT()
             if _USER32.GetCursorPos(ctypes.byref(point)):
                 try:
@@ -463,22 +336,22 @@ class UiaSelectionReader:
     def read_surrounding_text(self, *, word_radius: int = 45) -> str:
         """无感读取当前选区附近较宽范围的局部文本（供 PDF 混合模式校验与裁剪语境）。
 
-        :param word_radius: 向前后各自扩展的词数半径（默认 ``45``，吸收 PDF UIA 偏移）。
+        :param word_radius: 向前后各自扩展的词数半径。
         :returns: 局部周边文本；不可用时返回空字符串。
         """
         _text, surrounding = self._read_raw_uia(word_radius=word_radius)
         return surrounding
 
-    def read_selection(self) -> SelectionResult:
-        """在不触碰系统剪贴板的前提下直接读取选中文本及同段落前后语境。
+    def read_selection(self) -> SelectionSnapshot:
+        """在不触碰剪贴板的前提下直接读取选中文本及同段落前后语境。
 
-        :returns: 包含精准选区与 ``[[选中词]]`` 语境的 :class:`SelectionResult`。
+        :returns: 包含精准选区与 ``[[选中词]]`` 语境的 :class:`SelectionSnapshot`。
         """
         text, surrounding = self._read_raw_uia()
         if not text:
-            return SelectionResult(text="", context_sentence=None)
+            return SelectionSnapshot(text="", context_sentence=None)
         context = extract_context_window(surrounding, text, window_words=self._window_words)
-        return SelectionResult(
+        return SelectionSnapshot(
             text=text,
             context_sentence=context,
             source_hint=get_foreground_window_title() or None,
@@ -493,7 +366,7 @@ class UiaSelectionReader:
 
 
 def _key_event(vk: int, *, key_up: bool = False) -> _INPUT:
-    """构造带硬件扫描码的 Win32 键盘事件（兼容 Edge / Chromium / Electron）。
+    """构造带硬件扫描码的 Win32 键盘事件。
 
     :param vk: 虚拟键码。
     :param key_up: ``True`` 表示抬起，``False`` 表示按下。
@@ -601,7 +474,6 @@ def _restore_clipboard_text_silent(text: str) -> None:
         if h_text and not _USER32.SetClipboardData(_CF_UNICODETEXT, h_text):
             _KERNEL32.GlobalFree(h_text)
 
-        # 告知 Windows 11 剪贴板历史（Win+V）与监控工具忽略本次还原写入
         zero_dword = ctypes.c_uint32(0)
         raw_zero = bytes(zero_dword)
         for fmt_name in (
@@ -657,7 +529,7 @@ class ClipboardRestoreSelectionReader:
     def read_selected_text(self) -> str:
         """备份原剪贴板、发送 ``Ctrl+C`` 读取选区并在读取后立即还原原剪贴板。
 
-        :returns: 成功复制到的最新选中文本；若未触发新复制则返回空字符串。
+        :returns: 成功复制到的最新选中文本；未触发新复制时返回空字符串。
         """
         saved_text = _read_clipboard_text_safe()
         _wait_alt_released()
@@ -690,13 +562,13 @@ class ClipboardRestoreSelectionReader:
             if saved_text is not None:
                 _restore_clipboard_text_silent(saved_text)
 
-    def read_selection(self) -> SelectionResult:
-        """返回剪贴板还原通道读取到的选中文本。
+    def read_selection(self) -> SelectionSnapshot:
+        """返回剪贴板还原通道读取到的选中文本快照。
 
-        :returns: 包含选中文本与窗口标题提示的 :class:`SelectionResult`。
+        :returns: 包含选中文本与窗口标题提示的 :class:`SelectionSnapshot`。
         """
         text = self.read_selected_text()
-        return SelectionResult(
+        return SelectionSnapshot(
             text=text,
             context_sentence=None,
             source_hint=get_foreground_window_title() or None,
@@ -704,12 +576,12 @@ class ClipboardRestoreSelectionReader:
 
 
 class HybridSelectionReader:
-    """混合划词取词器：普通软件优先 UIA，PDF 场景组合精准取词与无感 UIA 前后语境。"""
+    """Windows 混合划词取词器：普通软件优先 UIA，PDF 场景组合精准取词与无感 UIA 前后语境。"""
 
     def __init__(
         self,
-        uia_reader: SelectionReader,
-        clipboard_reader: SelectionReader,
+        uia_reader: SelectionPort,
+        clipboard_reader: SelectionPort,
         *,
         title_provider: Any = get_foreground_window_title,
         window_words: int = DEFAULT_CONTEXT_WORD_WINDOW,
@@ -749,19 +621,19 @@ class HybridSelectionReader:
             window_words=self._window_words,
         )
 
-    def read_selection(self) -> SelectionResult:
+    def read_selection(self) -> SelectionSnapshot:
         """按前台应用类型智能读取精准选中文本及同段落前后 30 词语境。
 
-        :returns: 完整的 :class:`SelectionResult`。
+        :returns: 完整的 :class:`SelectionSnapshot`。
         """
         title = self._title_provider() or ""
         if is_pdf_window_title(title):
             _LOGGER.debug("检测到 PDF 阅读窗口（%s），组合无痕精准取词与 UIA 前后语境", title[:60])
             text = self._clipboard_reader.read_selected_text()
             if not text:
-                return SelectionResult(text="", context_sentence=None, source_hint=title or None)
+                return SelectionSnapshot(text="", context_sentence=None, source_hint=title or None)
             context = self._try_attach_uia_context(text)
-            return SelectionResult(
+            return SelectionSnapshot(
                 text=text,
                 context_sentence=context,
                 source_hint=title or None,
@@ -769,7 +641,7 @@ class HybridSelectionReader:
 
         uia_result = self._uia_reader.read_selection()
         if uia_result.text:
-            return SelectionResult(
+            return SelectionSnapshot(
                 text=uia_result.text,
                 context_sentence=uia_result.context_sentence,
                 source_hint=title or uia_result.source_hint,
@@ -778,9 +650,9 @@ class HybridSelectionReader:
         _LOGGER.debug("UIA 未返回选区（窗口：%s），降级走无痕剪贴板还原取词", title[:60])
         text = self._clipboard_reader.read_selected_text()
         if not text:
-            return SelectionResult(text="", context_sentence=None, source_hint=title or None)
+            return SelectionSnapshot(text="", context_sentence=None, source_hint=title or None)
         context = self._try_attach_uia_context(text)
-        return SelectionResult(
+        return SelectionSnapshot(
             text=text,
             context_sentence=context,
             source_hint=title or None,
@@ -794,11 +666,11 @@ class HybridSelectionReader:
         return self.read_selection().text
 
 
-def create_selection_reader(mode: str = "hybrid") -> SelectionReader:
-    """按配置名称构建对应的多态选区读取器实例。
+def create_windows_selection_adapter(mode: str = "hybrid") -> SelectionPort:
+    """按配置名称构建对应的 Windows 多态选区读取器实例。
 
     :param mode: 策略名称（``hybrid`` / ``uia`` / ``clipboard``）。
-    :returns: 实现 :class:`SelectionReader` 协议的读取器实例。
+    :returns: 实现 :class:`SelectionPort` 协议的读取器实例。
     """
     normalized = mode.strip().lower()
     if normalized == "uia":

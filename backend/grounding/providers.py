@@ -18,9 +18,10 @@ from backend.common.errors import ExternalServiceError
 from backend.common.logging import get_logger
 from backend.grounding.dto.grounding_service_dto import GroundingEvidence, SourceFailure
 from backend.grounding.grounding_service import GroundingChannel
-from backend.grounding.stardict_reader import (
-    StarDictDirectoryReader,
-    _extract_evidence_from_entries,
+from backend.grounding.html_evidence_extractor import extract_evidence_from_html_entries
+from backend.storage.dictionary_repository import (
+    OfflineDictionaryRepository,
+    StarDictDictionaryRepository,
 )
 
 _LOGGER = get_logger(__name__)
@@ -51,36 +52,27 @@ def _clean_merriam_webster_markup(raw: str) -> str:
 
 
 class WiktionaryChannel:
-    """Wiktionary 双模渠道：优先本机 StarDict 离线读取，异常或未命中时自动降级在线 API。"""
+    """Wiktionary 双模渠道：优先存储层离线词典读取，异常或未命中时自动降级在线 API。"""
 
     def __init__(
         self,
         source_cfg: GroundingSourceConfig,
         *,
-        project_root: Path,
+        offline_repository: OfflineDictionaryRepository | None = None,
         timeout_seconds: float,
     ) -> None:
         """初始化 Wiktionary 渠道适配器。
 
-        :param source_cfg: 业务渠道配置对象。
-        :param project_root: 项目根目录（用于解析相对离线路径）。
+        :param source_cfg: 公开业务渠道配置对象。
+        :param offline_repository: 可选存储层本地离线词典仓储实例。
         :param timeout_seconds: 在线兜底请求超时时间（秒）。
         """
         #: 渠道配置对象
         self._cfg = source_cfg
         #: 在线请求超时（秒）
         self._timeout = timeout_seconds
-        #: 离线 StarDict 目录读取器（仅在配置了 ``offline_path`` 时初始化）
-        self._offline_reader: StarDictDirectoryReader | None = None
-        if source_cfg.offline_path:
-            offline_p = Path(source_cfg.offline_path)
-            if not offline_p.is_absolute():
-                offline_p = project_root / offline_p
-            self._offline_reader = StarDictDirectoryReader(
-                offline_p,
-                source_id=source_cfg.id,
-                source_name=source_cfg.name,
-            )
+        #: 存储层离线词典仓储
+        self._offline_repo = offline_repository
 
     @property
     def source_id(self) -> str:
@@ -93,15 +85,15 @@ class WiktionaryChannel:
         return self._cfg.name
 
     def has_offline_entry(self, term: str) -> bool:
-        """快速探测本地 StarDict 离线词典是否包含该词条。
+        """快速探测本地离线词典仓储是否包含该词条。
 
         :param term: 待探测的英文词或短语。
-        :returns: 命中返回 ``True``；未配置或未命中或读取异常时返回 ``False``。
+        :returns: 命中返回 ``True``；未配置、未命中或读取异常时返回 ``False``。
         """
-        if self._offline_reader is None:
+        if self._offline_repo is None:
             return False
         try:
-            return self._offline_reader.has_entry(term)
+            return self._offline_repo.has_entry(term)
         except Exception:
             return False
 
@@ -171,20 +163,11 @@ class WiktionaryChannel:
         # 仅保留 English 语言章节，避免混入法语/德语等同名异源词条
         eng_match = _WIKT_ENGLISH_SECTION_RE.search(raw_html)
         english_html = eng_match.group(1) if eng_match else raw_html
-        evidence = _extract_evidence_from_entries(
+        return extract_evidence_from_html_entries(
             source_id=self._cfg.id,
             source_name=f"{self._cfg.name} 在线",
-            entries=[(title, english_html)],
-        )
-        return GroundingEvidence(
-            source_id=evidence.source_id,
-            source_name=evidence.source_name,
             transport="online",
-            headword=evidence.headword,
-            pronunciations=evidence.pronunciations,
-            etymology=evidence.etymology,
-            definitions=evidence.definitions,
-            raw_excerpt=evidence.raw_excerpt,
+            entries=[(title, english_html)],
         )
 
     async def lookup(
@@ -193,7 +176,7 @@ class WiktionaryChannel:
         *,
         trace_id: str | None = None,
     ) -> tuple[GroundingEvidence | None, list[SourceFailure]]:
-        """执行「本地离线优先 → 异常/未命中时在线兜底」检索策略。
+        """执行「本地存储层离线优先 → 异常/未命中时在线兜底」检索策略。
 
         :param term: 已规范化的英文词或短语。
         :param trace_id: 链路追踪标识。
@@ -201,12 +184,21 @@ class WiktionaryChannel:
         """
         failures: list[SourceFailure] = []
 
-        # 1. 同一词典优先读取本地离线文件（亚毫秒级）
-        if self._offline_reader is not None:
+        # 1. 同一词典优先通过存储层读取本地离线词典具体文件（亚毫秒级）
+        if self._offline_repo is not None:
             try:
-                offline_hit = await asyncio.to_thread(self._offline_reader.lookup, term)
-                if offline_hit is not None:
-                    return offline_hit, failures
+                raw_entries = await asyncio.to_thread(self._offline_repo.lookup_entries, term)
+                if raw_entries:
+                    prefix = raw_entries[0].prefix
+                    return (
+                        extract_evidence_from_html_entries(
+                            source_id=self._cfg.id,
+                            source_name=f"{self._cfg.name} 离线({prefix})",
+                            transport="offline",
+                            entries=[(e.headword, e.raw_html) for e in raw_entries],
+                        ),
+                        failures,
+                    )
             except ExternalServiceError as exc:
                 _LOGGER.warning(
                     "离线词典读取失败，准备降级在线兜底: source=%s, trace=%s, err=%s",
@@ -600,10 +592,19 @@ def build_grounding_channels(config: AppConfig) -> list[GroundingChannel]:
             continue
 
         if src.provider == "wiktionary":
+            offline_repo: OfflineDictionaryRepository | None = None
+            raw_offline_path = (
+                config.get_secret(src.offline_path_env) if src.offline_path_env else ""
+            )
+            if raw_offline_path:
+                resolved_file = Path(raw_offline_path)
+                if not resolved_file.is_absolute():
+                    resolved_file = config.project_root / resolved_file
+                offline_repo = StarDictDictionaryRepository(resolved_file)
             channels.append(
                 WiktionaryChannel(
                     src,
-                    project_root=config.project_root,
+                    offline_repository=offline_repo,
                     timeout_seconds=timeout,
                 )
             )

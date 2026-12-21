@@ -184,7 +184,7 @@ class GroundingConfig:
 
 @dataclass(frozen=True)
 class GroundingSourceConfig:
-    """单个外部权威词典渠道的业务配置（来自 ``grounding_sources.toml``）。"""
+    """单个外部权威词典渠道的公开业务配置（来自 ``grounding_sources.toml``）。"""
 
     #: 渠道唯一标识（例如 ``wiktionary``、``merriam_webster``）
     id: str
@@ -194,9 +194,9 @@ class GroundingSourceConfig:
     provider: str
     #: 是否启用该词典渠道
     enabled: bool = True
-    #: 本机离线词典目录或文件路径（留空表示纯在线渠道）
-    offline_path: str = ""
-    #: 该词典对应的在线接口地址模板（留空表示纯离线渠道）
+    #: 引用 ``.env`` 中的本机离线词典具体文件路径变量名（留空表示纯在线渠道）
+    offline_path_env: str = ""
+    #: 该词典对应的公开在线接口地址模板（留空表示纯离线渠道）
     online_url: str = ""
     #: 该渠道所需的敏感密钥环境变量名（引用 ``.env`` 中的键名，留空表示免密钥）
     api_key_name: str = ""
@@ -337,33 +337,21 @@ def _read_grounding_sources(
     project_root: Path,
     sources_file: str,
 ) -> tuple[GroundingSourceConfig, ...]:
-    """按优先级加载外部权威词典业务渠道配置。
+    """加载公开的外部权威词典业务渠道配置文件（默认 ``grounding_sources.toml``）。
 
-    优先读取 ``sources_file``（默认 ``grounding_sources.toml``）；若不存在则回退读取
-    对应的 ``*.example.toml`` 模板（例如 ``grounding_sources.example.toml``）；
-    两者均不存在时返回空元组。
+    文件中仅包含公开 URL 模板及 ``.env`` 变量引用名（``offline_path_env`` / ``api_key_name``），
+    不含有任何本机私有路径或明文密钥；文件不存在时返回空元组。
 
     :param project_root: 项目根目录路径。
     :param sources_file: 工程配置中指定的业务数据源配置文件路径。
     :returns: 解析完成的 :class:`GroundingSourceConfig` 不可变元组。
     :raises ConfigError: 当 TOML 语法错误或 ``[[sources]]`` 字段格式非法时抛出。
     """
-    primary_path = Path(sources_file)
-    if not primary_path.is_absolute():
-        primary_path = project_root / primary_path
+    target = Path(sources_file)
+    if not target.is_absolute():
+        target = project_root / target
 
-    example_name = (
-        f"{primary_path.stem}.example{primary_path.suffix}"
-        if not primary_path.stem.endswith(".example")
-        else primary_path.name
-    )
-    fallback_path = primary_path.parent / example_name
-    target = (
-        primary_path
-        if primary_path.exists()
-        else (fallback_path if fallback_path.exists() else None)
-    )
-    if target is None:
+    if not target.exists():
         return ()
 
     try:
@@ -389,7 +377,7 @@ def _read_grounding_sources(
                 name=name,
                 provider=provider,
                 enabled=bool(item.get("enabled", True)),
-                offline_path=str(item.get("offline_path", "")).strip(),
+                offline_path_env=str(item.get("offline_path_env", "")).strip(),
                 online_url=str(item.get("online_url", "")).strip(),
                 api_key_name=str(item.get("api_key_name", "")).strip(),
             )
