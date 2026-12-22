@@ -16,6 +16,8 @@ from backend.common.config import (
     LlmConfig,
     ServerConfig,
     SpeechConfig,
+    default_hotkey_for_platform,
+    format_hotkey_label,
 )
 from backend.common.errors import ConfigError, SpeechTimeoutError
 from backend.grounding.dto.grounding_service_dto import (
@@ -165,7 +167,10 @@ class TestApiApp(unittest.TestCase):
 
         cfg_resp = client.get("/api/config")
         self.assertEqual(cfg_resp.status_code, 200)
-        self.assertEqual(cfg_resp.json()["hotkey"], "alt+q")
+        expected_hotkey = default_hotkey_for_platform()
+        self.assertEqual(cfg_resp.json()["hotkey"], expected_hotkey)
+        self.assertEqual(cfg_resp.json()["hotkey_label"], format_hotkey_label(expected_hotkey))
+        self.assertTrue(cfg_resp.json()["accessibility_trusted"])
         self.assertTrue(cfg_resp.json()["hotkey_active"])
         self.assertEqual(cfg_resp.json()["supported_tags"], ["speak", "tier"])
         self.assertTrue(cfg_resp.json()["grounding_enabled"])

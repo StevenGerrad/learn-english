@@ -48,6 +48,11 @@ export function CardHeader({
 }: CardHeaderProps) {
   const [inputText, setInputText] = useState<string>("");
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const isMac =
+    typeof navigator !== "undefined" &&
+    /mac/i.test(navigator.userAgent || navigator.platform || "");
+  const launcherName = isMac ? "launch.command" : "launch.vbs";
+  const trayLabel = isMac ? "顶部菜单栏" : "系统托盘";
 
   useEffect(() => {
     const onFocusInput = () => {
@@ -90,15 +95,15 @@ export function CardHeader({
           </span>
           <span
             className={[
-              "rounded px-1.5 py-0.5 text-[11px] font-medium uppercase",
+              "rounded px-1.5 py-0.5 text-[11px] font-medium",
               hotkeyActive
                 ? "bg-indigo-50 text-indigo-700"
                 : "bg-rose-50 text-rose-700 line-through",
             ].join(" ")}
             title={
               hotkeyActive
-                ? `全局热键 ${hotkeyLabel.toUpperCase()} 已启用`
-                : "全局热键注册失败，请检查热键占用并重新双击 launch.vbs"
+                ? `全局热键 ${hotkeyLabel} 已启用`
+                : `全局热键注册失败，请检查热键占用并重新运行 ${launcherName}`
             }
           >
             {hotkeyLabel}
@@ -193,11 +198,11 @@ export function CardHeader({
             )}
           </button>
 
-          {/* 隐藏到托盘 */}
+          {/* 隐藏到托盘/菜单栏 */}
           <button
             type="button"
             onClick={onHideWindow}
-            title="隐藏到系统托盘 (Esc)"
+            title={`隐藏到${trayLabel} (Esc)`}
             className="cursor-pointer rounded p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
           >
             <X className="h-3.5 w-3.5" />

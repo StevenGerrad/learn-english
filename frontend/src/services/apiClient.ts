@@ -7,6 +7,9 @@ export interface BackendConfig {
   window_height: number;
   default_accent: Accent;
   hotkey: string;
+  hotkey_label?: string;
+  platform?: string;
+  accessibility_trusted?: boolean;
   hotkey_active: boolean;
   hotkey_error: string | null;
   supported_tags: string[];

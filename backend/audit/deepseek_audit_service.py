@@ -16,7 +16,7 @@ from backend.audit.dto.audit_service_dto import (
 from backend.common.config import AppConfig
 from backend.common.errors import ConfigError, ExternalServiceError
 from backend.common.logging import get_logger, new_trace_id
-from backend.common.tag_protocol import render_prompt_tag_rules
+from backend.common.prompt_loader import load_default_audit_prompt
 from backend.grounding.dto.grounding_service_dto import GroundingEvidence
 
 _LOGGER = get_logger(__name__)
@@ -26,49 +26,11 @@ _JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 
 
 def _build_audit_system_prompt() -> str:
-    """构造后台审校专用系统提示词，确保严格输出 JSON 且修订稿遵守统一标签协议。
+    """加载后台审校专用默认系统提示词（来自公开提示词目录 ``prompts/card_audit.md``）。
 
-    :returns: 系统提示词文本。
+    :returns: 已注入统一标签协议的系统提示词文本。
     """
-    return (
-        "You are a strict lexicographical fact-checker and English learning editor.\n"
-        "You receive:\n"
-        "1) A learner's target English word/phrase (and optional surrounding `Context` with `[[target]]`);\n"
-        "2) A first-pass learning card (`draft_markdown`);\n"
-        "3) Authoritative external dictionary evidence (`dictionary_evidence` from Wiktionary / Merriam-Webster / etc.).\n\n"
-        "Your task has TWO strict checks:\n"
-        "A. **Hallucination Check** (`verdict = \"hallucination\"`):\n"
-        "   Flag ONLY real factual errors proven by the authoritative evidence or standard lexicography:\n"
-        "   - Fabricated/false etymology, wrong Latin/Greek/Germanic origin, or false morpheme split "
-        "(e.g. inventing a fake Latin root for a Tier-1 Germanic word, or stating wrong root meaning);\n"
-        "   - Clearly wrong IPA pronunciation or wrong noun/verb stress pattern;\n"
-        "   - Wrong core meaning, wrong part of speech, or misinterpreting `[[target]]` in the given context.\n"
-        "   Do NOT flag stylistic preferences or harmless omissions as hallucinations.\n"
-        "B. **Valuable Enrichment Check** (`verdict = \"enrichable\"`):\n"
-        "   Only if there are NO factual hallucinations, check whether the authoritative evidence contains "
-        "genuinely high-value learning insight missing from `draft_markdown` (for example: a real etymology/doublet "
-        "connection like `conduct`/`conduit` that unlocks memory, a crucial overlooked sense/stress distinction, "
-        "or a key high-frequency usage). If the draft is already accurate and sufficiently helpful, choose `\"verified\"`.\n\n"
-        "Return ONLY a valid JSON object with exact keys:\n"
-        "{\n"
-        '  "verdict": "verified" | "hallucination" | "enrichable",\n'
-        '  "summary": "1 concise Chinese sentence (<= 42 chars) summarizing the finding",\n'
-        '  "issues": ["concise Chinese factual error item (empty list unless verdict==hallucination)"],\n'
-        '  "enrichments": ["concise Chinese valuable addition item (empty list unless verdict==enrichable)"],\n'
-        '  "revised_markdown": "complete revised Markdown card (EMPTY string when verdict==verified)"\n'
-        "}\n\n"
-        "CRITICAL rules when producing `revised_markdown` (for `hallucination` or `enrichable`):\n"
-        "- Preserve the exact card structure: TOP SECTION in plain English (Heading `###` with `<speak>` + `<tier level=\"1|2|3\">Tier X</tier>`; "
-        "for single words: Core Image, optional In This Context, Word DNA & Evolution with one bullet per morpheme anchor / collocation / family word "
-        "and a 2–4 step numbered ordered list `1.` `2.` `3.` for multi-stage Evolution; "
-        "for 2–5 word phrases: Whole-Phrase Image, optional In This Context, Key Words Breakdown with one bullet per core content word including `<speak>`, `<tier>`, core image & morpheme/origin cue, "
-        "optional 2-step numbered Evolution; and In Action with one bullet per example sentence and 5–7 total `<speak>` tags), followed directly by `---` "
-        "and `#### 中文速查` (include **拆词速记** for phrases).\n"
-        "- When `dictionary_evidence` contains component-word entries for a multi-word phrase (e.g. both `firm` and `grasp` for `firm grasp`), "
-        "verify EVERY component word's IPA, morpheme/etymology, and meaning as one unified audit.\n"
-        "- Ground every etymology, IPA, and sense strictly in `dictionary_evidence`.\n\n"
-        f"{render_prompt_tag_rules()}"
-    )
+    return load_default_audit_prompt()
 
 
 def _format_evidences_block(evidences: tuple[GroundingEvidence, ...]) -> str:
@@ -172,8 +134,10 @@ class DeepSeekCardAuditService:
         """
         #: 全局配置对象
         self._config = config
-        #: 缓存拼装后的审校系统提示词
-        self._system_prompt = _build_audit_system_prompt()
+        #: 缓存配置中加载的审校系统提示词（来自 prompts/card_audit.md）
+        self._system_prompt = (
+            config.grounding.audit_system_prompt.strip() or _build_audit_system_prompt()
+        )
 
     async def audit(
         self,

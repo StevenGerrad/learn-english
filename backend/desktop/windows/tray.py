@@ -72,7 +72,7 @@ class WindowsTrayAdapter:
         self._icon = pystray.Icon(
             name="learn-english",
             icon=_create_tray_icon_image(),
-            title=f"learn-english · {self._hotkey_label.upper()} 划词",
+            title=f"learn-english · {self._hotkey_label} 划词",
             menu=menu,
         )
         self._thread = threading.Thread(

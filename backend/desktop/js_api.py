@@ -26,6 +26,7 @@ class DesktopJsApi:
         get_last_show_time: Callable[[], float],
         initial_pinned: bool = False,
         get_window: Callable[[], Any],
+        on_open_permission_settings: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         """初始化前端 JS 桥接接口。
 
@@ -48,6 +49,8 @@ class DesktopJsApi:
         self._pinned = initial_pinned
         #: 获取窗口句柄回调
         self._get_window = get_window
+        #: 打开系统辅助功能权限设置并复制解释器路径的回调
+        self._on_open_permission_settings = on_open_permission_settings
 
     def hide_window(self) -> None:
         """隐藏悬浮窗至系统托盘或菜单栏（供前端关闭按钮或 ``Esc`` 键调用）。"""
@@ -106,3 +109,12 @@ class DesktopJsApi:
         :returns: ``True`` 表示固定，``False`` 表示点外部自动隐藏。
         """
         return self._pinned
+
+    def open_accessibility_settings(self) -> dict[str, Any]:
+        """复制当前 Python 解释器真实路径并打开操作系统辅助功能权限设置页。
+
+        :returns: 包含 ``trusted`` 与 ``executablePath`` 的字典。
+        """
+        if self._on_open_permission_settings is None:
+            return {"trusted": True, "executablePath": ""}
+        return self._on_open_permission_settings()

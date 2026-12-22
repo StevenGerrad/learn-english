@@ -35,9 +35,19 @@ export function App() {
   const [lastPayload, setLastPayload] = useState<SpeakPayload | null>(null);
   const [speechStatus, setSpeechStatus] = useState<string>("");
   const [toast, setToast] = useState<FloatingToast | null>(null);
+  const isMacInitial =
+    typeof navigator !== "undefined" &&
+    /mac/i.test(navigator.userAgent || navigator.platform || "");
   const [backendOnline, setBackendOnline] = useState<boolean>(false);
   const [apiKeyConfigured, setApiKeyConfigured] = useState<boolean>(false);
-  const [hotkeyLabel, setHotkeyLabel] = useState<string>("Alt+Q");
+  const [platformName, setPlatformName] = useState<string>(
+    isMacInitial ? "macos" : "windows",
+  );
+  const [accessibilityTrusted, setAccessibilityTrusted] = useState<boolean>(true);
+  const [externalSelectionRead, setExternalSelectionRead] = useState(false);
+  const [hotkeyLabel, setHotkeyLabel] = useState<string>(
+    isMacInitial ? "Option + Q" : "Alt + Q",
+  );
   const [hotkeyActive, setHotkeyActive] = useState<boolean>(true);
   const [hotkeyError, setHotkeyError] = useState<string | null>(null);
   const [supportedTags, setSupportedTags] = useState<string[]>(["speak", "tier"]);
@@ -147,7 +157,11 @@ export function App() {
       }
       setBackendOnline(true);
       setApiKeyConfigured(cfg.api_key_configured);
-      setHotkeyLabel(cfg.hotkey);
+      setHotkeyLabel(cfg.hotkey_label || cfg.hotkey);
+      if (cfg.platform) {
+        setPlatformName(cfg.platform);
+      }
+      setAccessibilityTrusted(cfg.accessibility_trusted ?? true);
       setHotkeyActive(cfg.hotkey_active);
       setHotkeyError(cfg.hotkey_error);
       if (cfg.supported_tags?.length) {
@@ -209,24 +223,34 @@ export function App() {
 
   // 监听桌面壳派发的外部划词、应用内延伸查词、空选区聚焦与整体收起事件
   useEffect(() => {
+    const applyLookupPayload = (detail?: {
+      text?: string;
+      contextSentence?: string | null;
+      sourceHint?: string | null;
+    } | null) => {
+      const text = detail?.text?.trim();
+      if (!text) {
+        return;
+      }
+      window.__LEARN_ENGLISH_PENDING_LOOKUP__ = null;
+      setExternalSelectionRead(true);
+      setSelectionHint(null);
+      setSecondaryQuery(null);
+      setPrimaryQuery({
+        text,
+        contextSentence: detail?.contextSentence?.trim() || null,
+        sourceHint: detail?.sourceHint?.trim() || null,
+        nonce: ++nonceRef.current,
+      });
+    };
+
     const onDesktopLookup = (event: Event) => {
       const custom = event as CustomEvent<{
         text?: string;
         contextSentence?: string | null;
         sourceHint?: string | null;
       }>;
-      const text = custom.detail?.text?.trim();
-      if (!text) {
-        return;
-      }
-      setSelectionHint(null);
-      setSecondaryQuery(null);
-      setPrimaryQuery({
-        text,
-        contextSentence: custom.detail?.contextSentence?.trim() || null,
-        sourceHint: custom.detail?.sourceHint?.trim() || null,
-        nonce: ++nonceRef.current,
-      });
+      applyLookupPayload(custom.detail);
     };
 
     const onNestedHotkey = () => {
@@ -249,6 +273,13 @@ export function App() {
     };
 
     const onFocusInput = () => {
+      window.__LEARN_ENGLISH_PENDING_FOCUS__ = false;
+      setExternalSelectionRead(false);
+      fetchBackendConfig().then((cfg) => {
+        if (cfg) {
+          setAccessibilityTrusted(cfg.accessibility_trusted ?? true);
+        }
+      });
       setSelectionHint("当前窗口未检测到选中文字，请直接在此输入单词/句子解析");
     };
 
@@ -256,6 +287,14 @@ export function App() {
     window.addEventListener("learn-english:nested-hotkey", onNestedHotkey);
     window.addEventListener("learn-english:collapse-secondary", onCollapseSecondary);
     window.addEventListener("learn-english:focus-input", onFocusInput);
+
+    // 消费隐藏态 WebView 冷启动阶段可能早于监听挂载到达的首帧事件
+    if (window.__LEARN_ENGLISH_PENDING_LOOKUP__) {
+      applyLookupPayload(window.__LEARN_ENGLISH_PENDING_LOOKUP__);
+    } else if (window.__LEARN_ENGLISH_PENDING_FOCUS__) {
+      onFocusInput();
+    }
+
     return () => {
       window.removeEventListener("learn-english:lookup", onDesktopLookup);
       window.removeEventListener("learn-english:nested-hotkey", onNestedHotkey);
@@ -424,6 +463,27 @@ export function App() {
   };
 
   const isDualPane = secondaryQuery !== null;
+  const isMac = platformName === "macos";
+  const launcherActionHint = isMac ? "运行 launch.command" : "双击 launch.vbs";
+
+  const handleOpenAccessibilitySettings = async () => {
+    try {
+      const res = await window.pywebview?.api?.open_accessibility_settings?.();
+      if (!res) {
+        showToast("请在 macOS 系统设置的「隐私与安全」中配置划词权限", "warning", 3500);
+      } else if (res.executablePath) {
+        showToast(
+          "如需添加 Python，可按 Command+Shift+G 粘贴已复制的路径",
+          "warning",
+          4200,
+        );
+      } else {
+        showToast("请在「隐私与安全」中按系统版本配置划词权限", "warning", 3500);
+      }
+    } catch {
+      showToast("请在 macOS 系统设置的「隐私与安全」中配置划词权限", "warning", 3500);
+    }
+  };
 
   return (
     <div className="relative flex h-screen w-screen flex-col overflow-hidden border border-slate-200 bg-white">
@@ -445,15 +505,31 @@ export function App() {
       {backendOnline && !apiKeyConfigured && (
         <div className="shrink-0 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800">
           请在项目根目录 <code className="font-mono">.env</code> 中填入{" "}
-          <code className="font-mono">DEEPSEEK_API_KEY</code> 后重新双击 launch.vbs。
+          <code className="font-mono">DEEPSEEK_API_KEY</code> 后重新{launcherActionHint}。
         </div>
       )}
 
       {backendOnline && !hotkeyActive && (
         <div className="shrink-0 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800">
           <strong>全局热键未生效：</strong>
-          {hotkeyError || `热键 ${hotkeyLabel.toUpperCase()} 已被其他软件占用。`}
-          <span className="ml-1">释放占用后，重新双击 launch.vbs 即可自动重启并重新注册。</span>
+          {hotkeyError || `热键 ${hotkeyLabel} 已被其他软件占用。`}
+          <span className="ml-1">释放占用后，重新{launcherActionHint}即可自动重启并重新注册。</span>
+        </div>
+      )}
+
+      {backendOnline && isMac && !accessibilityTrusted && !externalSelectionRead && (
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
+          <div className="leading-relaxed">
+            <strong>无法划词时，请检查 macOS 权限。</strong>{" "}
+            macOS 27.3 起，在「系统与App保护覆盖」中为「终端」选取阅读应用。较早版本使用「辅助功能」。
+          </div>
+          <button
+            type="button"
+            onClick={handleOpenAccessibilitySettings}
+            className="shrink-0 cursor-pointer rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-amber-700"
+          >
+            打开权限设置
+          </button>
         </div>
       )}
 

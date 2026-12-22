@@ -63,9 +63,13 @@ learn-english/
 ├── .gitignore                        # 排除 data/、*.env、config.toml、models/、audio_cache/、logs/ 等
 ├── LICENSE                           # MIT 开源协议
 ├── launch.vbs                        # Windows 双击无黑框后台启动与平滑重启入口（纯 ASCII）
+├── launch.command                    # macOS 双击/命令行后台启动与平滑重启入口
 ├── .env.example                      # 敏感凭证与本机离线词典文件路径模板（真实配置存于 .env）
-├── config.example.toml               # 工程运行配置模板（本地可按需覆写为 config.toml）
+├── config.example.toml               # 工程运行配置模板（支持 [desktop.windows] 与 [desktop.macos] 平台隔离）
 ├── grounding_sources.toml            # 公开的外部权威词典业务渠道配置（直接纳入 Git 版本控制）
+├── prompts/                          # 公开跨平台/多场景系统提示词资产目录（直接纳入 Git 版本控制）
+│   ├── lookup_card.md                #   首轮三模式（单词 / 词组 / 整句）English-First 学习卡片提示词
+│   └── card_audit.md                 #   次轮多源权威词典防幻觉核验与高价值补充审校提示词
 ├── docs/
 │   ├── architecture.md               # 系统架构文档（本文档）
 │   └── learning-methodology.md       # 英语原生学习方法论与分阶段设计
@@ -85,7 +89,8 @@ learn-english/
 │   │   ├── js_api.py                 #   WebView2 / WKWebView 通用前端控制桥接
 │   │   ├── factory.py                #   按 sys.platform 延迟导入对应系统适配器的路由工厂
 │   │   ├── launcher.py               #   跨平台 DesktopApp 桌面主控编排
-│   │   └── windows/                  #   Windows 原生适配实现（热键 / UIA+无痕剪贴板 / 托盘 / 互斥体 / DPI）
+│   │   ├── windows/                  #   Windows 原生适配实现（热键 / UIA+无痕剪贴板 / 托盘 / 互斥体 / DPI）
+│   │   └── macos/                    #   macOS 原生适配实现（Carbon 热键 / AX+菜单&剪贴板 / 状态栏 / flock / AppKit）
 │   └── test/                         # 严格镜像源码相对路径的 unittest 单元测试（跨平台测试与系统测试分离）
 └── frontend/                         # React 19 + TypeScript (TSX) + Tailwind CSS v4
     └── src/
@@ -105,12 +110,13 @@ learn-english/
 - **`<speak text="..." accent="us|uk">...</speak>`**：可点击即时发音的内联语音组件（`text` 仅放纯英文词句）。
 - **`<tier level="1|2|3">Tier X</tier>`**：与学习阶段 1–3 耦合的三层词汇枚举徽章组件（支持悬停查看阶段学习策略）。
 
-### 4.2 三层配置彻底解耦（公开配置 vs 工程配置 vs 本机私有环境变量）
+### 4.2 四层配置与公开资产彻底解耦
 1. **`.env`（Git 忽略，模板 `.env.example`）**：集中存放两类不可公开的本机私有项——
    - 敏感访问密钥（`DEEPSEEK_API_KEY`、`MERRIAM_WEBSTER_API_KEY` 等）；
    - 本机离线词典**具体文件**路径（`WIKTIONARY_OFFLINE_PATH=F:\dicts\en-en\en-en.ifo`，精确到 `.ifo` 或 `.dict.dz` 具体文件，禁止模糊传文件夹）。
-2. **`grounding_sources.toml`（公开配置，直接纳入 Git）**：声明外部权威词典渠道、公开 API 地址模板，以及 `.env` 中的变量引用名（`offline_path_env`、`api_key_name`），零私密信息。
-3. **`config.example.toml` / `config.toml`（工程运行参数）**：管理模型推理超时/温度、语音并发/线程/超时、悬浮窗尺寸/热键、后台核验开关与幻觉 5 秒替换倒计时等工程参数。
+2. **`prompts/*.md`（公开提示词资产目录，直接纳入 Git）**：独立维护跨 Windows / macOS / Web 共享的各阶段与各场景系统提示词（`lookup_card.md`、`card_audit.md` 等），通过 `backend/common/prompt_loader.py` 自动注入 `tag_protocol.py` 标签规则，避免在代码或 TOML 中重复硬编码。
+3. **`grounding_sources.toml`（公开配置，直接纳入 Git）**：声明外部权威词典渠道、公开 API 地址模板，以及 `.env` 中的变量引用名（`offline_path_env`、`api_key_name`），零私密信息。
+4. **`config.example.toml` / `config.toml`（纯粹的工程运行参数）**：管理模型推理超时/温度、提示词文件引用、语音并发/超时、后台核验开关，并通过 `[desktop.windows]`（默认 `alt+q`）与 `[desktop.macos]`（默认 `option+q`）隔离不同操作系统的默认键位习惯。
 
 ### 4.3 存储层抽象与跨平台离线词典读取
 - `WordAudioRepository`（`backend/storage/word_audio_repository.py`）：仅对符合 `extract_persistable_word()` 准入策略的**单个英文单词**做临时文件 + `os.replace` 原子落盘，短语与句子仅保留在进程内存 LRU 缓存中。

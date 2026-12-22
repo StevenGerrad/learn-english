@@ -125,7 +125,7 @@ export function CardPane({
             <p className="mt-1.5">
               在 PDF、网页或任意编辑器中选中英文后按{" "}
               <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-700">
-                {hotkeyLabel.toUpperCase()}
+                {hotkeyLabel}
               </kbd>
               ，或直接在上方输入框输入单词 / 句子开始学习。
             </p>
@@ -182,7 +182,7 @@ export function CardPane({
                 ? `TTS(${lastPayload.accent}): "${lastPayload.text.slice(0, 20)}${
                     lastPayload.text.length > 20 ? "..." : ""
                   }"`
-                : `选中释义生词按 ${hotkeyLabel.toUpperCase()} 可右侧延伸查阅`)}
+                : `选中释义生词按 ${hotkeyLabel} 可右侧延伸查阅`)}
           </span>
         ) : (
           <span className="ml-3 shrink-0 text-[10px] text-slate-400">

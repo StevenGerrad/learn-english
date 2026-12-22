@@ -28,10 +28,9 @@ def create_desktop_platform(config: AppConfig, *, platform_key: str | None = Non
         return create_windows_desktop_platform(config)
 
     if active == "darwin":
-        raise ConfigError(
-            "macOS 桌面原生适配子包（backend.desktop.macos）待在 Mac 设备上接入；"
-            "当前可先使用 `--server-only` 模式运行跨平台后端与前端。"
-        )
+        from backend.desktop.macos.platform import create_macos_desktop_platform
+
+        return create_macos_desktop_platform(config)
 
     raise ConfigError(
         f"当前操作系统 '{active}' 暂未提供桌面悬浮窗适配，请使用 `--server-only` 模式运行。"

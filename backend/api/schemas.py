@@ -68,8 +68,14 @@ class FrontendConfigResponse(BaseModel):
     window_height: int
     #: 默认朗读口音（``us`` 或 ``uk``）
     default_accent: str
-    #: 当前配置的全局划词热键
+    #: 当前配置的全局划词热键原始值（如 ``option+q`` 或 ``alt+q``）
     hotkey: str
+    #: 面向界面直接展示的人性化热键标签（如 ``Option + Q`` 或 ``Alt + Q``）
+    hotkey_label: str = ""
+    #: 当前运行操作系统归一化标识（``macos`` 或 ``windows``）
+    platform: str = ""
+    #: 当前进程是否已获得跨应用划词所需的系统辅助功能权限（Windows 恒为 ``True``）
+    accessibility_trusted: bool = True
     #: 全局热键是否已成功注册并处于监听状态
     hotkey_active: bool = True
     #: 全局热键注册失败时的具体原因说明

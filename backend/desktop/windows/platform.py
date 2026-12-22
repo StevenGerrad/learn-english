@@ -31,7 +31,7 @@ def create_windows_desktop_platform(config: AppConfig) -> DesktopPlatform:
     ) -> TrayPort:
         """创建 Windows 系统托盘控制器。"""
         return WindowsTrayAdapter(
-            hotkey_label=config.desktop.hotkey,
+            hotkey_label=config.desktop.formatted_hotkey(platform_key="win32"),
             on_show=on_show,
             on_hide=on_hide,
             on_quit=on_quit,

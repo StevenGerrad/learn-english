@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass, field
 import json
 
 from fastapi import FastAPI, HTTPException, Response
@@ -22,7 +22,7 @@ from backend.api.schemas import (
 from backend.audit.audit_service import CardAuditService
 from backend.audit.deepseek_audit_service import DeepSeekCardAuditService
 from backend.audit.dto.audit_service_dto import CardAuditParam
-from backend.common.config import AppConfig
+from backend.common.config import AppConfig, normalize_platform_name
 from backend.common.errors import (
     ConfigError,
     ExternalServiceError,
@@ -57,6 +57,8 @@ class RuntimeStatus:
     hotkey_active: bool = True
     #: 全局热键注册失败时的错误信息
     hotkey_error: str | None = None
+    #: 实时查询跨应用划词权限是否就绪的钩子（Windows 默认恒返回 ``True``，macOS 查询 ``AXIsProcessTrusted``）
+    check_accessibility: Callable[[], bool] = field(default=lambda: True)
 
 
 def _create_engine_by_name(name: str, config: AppConfig) -> SpeechEngine:
@@ -177,6 +179,9 @@ def create_app(
             window_height=config.desktop.window_height,
             default_accent=config.speech.default_accent,
             hotkey=config.desktop.hotkey,
+            hotkey_label=config.desktop.formatted_hotkey(),
+            platform=normalize_platform_name(),
+            accessibility_trusted=bool(resolved_status.check_accessibility()),
             hotkey_active=resolved_status.hotkey_active,
             hotkey_error=resolved_status.hotkey_error,
             supported_tags=list(get_supported_tag_names()),

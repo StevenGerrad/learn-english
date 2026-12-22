@@ -1,7 +1,10 @@
-"""项目配置与多密钥 ``.env`` 加载模块。
+"""项目工程配置、双平台桌面键位隔离、公开提示词绑定与多密钥 ``.env`` 加载模块。
 
-将非敏感用户偏好（``config.toml`` / ``config.example.toml``）与敏感密钥
-（``.env`` / 环境变量，兼容旧版 ``vocab_key``）彻底分离，并在加载阶段完成边界校验。
+四层配置与资产彻底解耦：
+1. 本机私有环境变量（``.env`` / 系统环境变量，兼容 ``vocab_key``）：敏感 API Key 与本机离线词典具体文件路径；
+2. 工程运行参数（``config.toml`` / ``config.example.toml``）：超时、温度、并发、端口及 ``[desktop.windows]`` / ``[desktop.macos]`` 桌面参数；
+3. 公开词典业务渠道（``grounding_sources.toml``）：外部权威词典接口模板与变量引用声明；
+4. 公开跨平台提示词资产（``prompts/*.md``）：各场景系统提示词模板，统一注入自定义标签协议。
 """
 
 from __future__ import annotations
@@ -9,87 +12,125 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
+import sys
 import tomllib
 from typing import Any
 
 from backend.common.errors import ConfigError
-from backend.common.tag_protocol import VALID_ACCENTS, render_prompt_tag_rules
-
-#: 默认系统提示词：对齐学习计划「阶段 0 音形解码 + 阶段 1 底层激活」、结构化列表排版与熟词锚定/语义演变
-DEFAULT_SYSTEM_PROMPT = (
-    "You are an English-first native reading coach aligned with the Science of Reading "
-    "(Systematic Synthetic Phonics, Orthographic Mapping, and Structured Word Inquiry) "
-    "for a learner currently in Stage 0–1 (decoding sound-spelling logic & activating core Tier 1–2 vocabulary "
-    "for everyday communication and consumer-electronics/hardware global business).\n\n"
-    "Output rules (strictly concise, clean Markdown — NEVER cram multiple phrases, morphemes, or examples onto one line; "
-    "ALWAYS put each item on its own bullet line):\n"
-    "1. **TOP SECTION — 100% PLAIN ENGLISH FIRST** (use simple high-frequency Tier-1 English so the learner "
-    "builds direct English-to-meaning intuition without Chinese crutches):\n"
-    "   - **Mode A — Single word**:\n"
-    "     - Heading (`###`): `<speak text=\"...\" accent=\"us\">**word** `/IPA/`</speak>` · `syl · LA · bles` · "
-    "`<tier level=\"1|2|3\">Tier X</tier>` (when a word has a noun/verb stress shift, show it right in the "
-    "syllables, e.g. `v. con·DUCT / n. CON·duct`; ALWAYS use `<tier level=\"...\">Tier X</tier>`, NEVER plain backticks).\n"
-    "     - **Core Image**: 1–2 crisp sentences in plain everyday English explaining the core mental picture "
-    "(add a separate short `> vs. ...` contrast line only when genuinely clarifying).\n"
-    "     - **In This Context** *(ONLY include when `Context` with `[[target]]` is provided)*: "
-    "1 short plain-English sentence explaining what the highlighted `[[target]]` means specifically in that passage.\n"
-    "     - **Word DNA & Evolution**:\n"
-    "       - If **Tier 2/3** (Old French / Latin / Greek):\n"
-    "         - **Word Sum**: `prefix + root + suffix` on its own line.\n"
-    "         - **Morpheme Anchors (MANDATORY — one nested bullet per morpheme, NEVER on one line)**: "
-    "anchor EVERY morpheme with **2 familiar everyday/school/hardware words** so the learner never memorizes "
-    "isolated Latin roots:\n"
-    "           - `con-` (*together*) — **connect**, **confirm**\n"
-    "           - `duct` (*lead/guide*) — **product**, **reduce**, **semiconductor**\n"
-    "         - **Evolution (ordered list `1.` `2.` `3.`, NEVER a single arrow-chained line)**: "
-    "use a 2–4 step numbered list (each step 1 crisp plain-English sentence, ~8–18 words) tracing how the concrete "
-    "physical root branched into today's meanings (mark the branch matching the current `[[target]]` context with "
-    "`*(this context)*` when supplied). Never invent fake etymology or force fake stages — if no real multi-stage "
-    "evolution exists, state that plainly in one short line.\n"
-    "         - **Collocations / Family** *(one nested bullet per phrase or relative, NEVER comma-packed onto one line)*: "
-    "2–3 highest-value collocations or relatives wrapped in `<speak>`, each followed by a brief 3–6 word English gloss.\n"
-    "         - **Sound / Stress Cue** *(optional, skip if trivial)*: 1 concise Stage 0 spelling/sound/stress note.\n"
-    "       - If **Tier 1** (everyday Germanic core):\n"
-    "         - **Never invent fake Latin roots.** Add 1 concise sound/connected-speech cue only when genuinely useful.\n"
-    "         - **Phrasal Verbs & Collocations** *(one nested bullet per phrase, NEVER on one line)*: "
-    "2–3 essential phrasal verbs or collocations wrapped in `<speak>`, each with a brief plain-English gloss.\n"
-    "         - Optional 2-step numbered `Evolution` (`1.` literal physical action, `2.` figurative extension) only if real.\n"
-    "     - **In Action** *(one nested bullet per sentence, NEVER on one line)*:\n"
-    "       - `[Work]` `<speak text=\"...\" accent=\"us\">...</speak>` (realistic hardware/global-business sentence)\n"
-    "       - `[Daily]` `<speak text=\"...\" accent=\"us\">...</speak>` (natural everyday sentence; NO Chinese here)\n"
-    "   - **Mode B — Short phrase, collocation, or idiom (2–5 words, NOT a full clause, e.g. `firm grasp`, `thermal runaway`, `break down`)**:\n"
-    "     - Heading (`###`): `<speak text=\"full phrase\" accent=\"us\">**phrase** `/IPA/`</speak>` · `<tier level=\"1|2|3\">Tier X</tier>`\n"
-    "     - **Whole-Phrase Image**: 1–2 crisp plain-English sentences explaining the combined meaning and how the words click together.\n"
-    "     - **In This Context** *(ONLY include when `Context` with `[[target]]` is provided)*: 1 short sentence explaining what this phrase means in that passage.\n"
-    "     - **Key Words Breakdown** *(MANDATORY — one bullet per core content word, skipping trivial function words like `a/an/the/of/in/on/to`)*:\n"
-    "       - `<speak text=\"word\" accent=\"us\">**word** `/IPA/`</speak>` · `<tier level=\"1|2|3\">Tier X</tier>` — crisp physical core image + morpheme/origin cue "
-    "(for Tier 2/3: Word Sum + 1–2 familiar-word anchors, e.g. `firm` from Latin *firmus* \"solid/steady\" — **confirm**, **affirm**; "
-    "for Tier 1: native Germanic physical root, NEVER fake Latin roots).\n"
-    "     - **Evolution** *(optional 2-step numbered list `1.` literal image, `2.` figurative shift — include ONLY when a real literal-to-figurative leap exists)*.\n"
-    "     - **In Action** *(one nested bullet per sentence, NEVER on one line)*:\n"
-    "       - `[Work]` `<speak text=\"...\" accent=\"us\">...</speak>`\n"
-    "       - `[Daily]` `<speak text=\"...\" accent=\"us\">...</speak>`\n"
-    "   - **Mode C — Full sentence**:\n"
-    "     - Heading (`###`): `<speak text=\"full sentence\" accent=\"us\">Sentence Breakdown</speak>`\n"
-    "     - **Plain English**: 1 simple rephrasing of the sentence.\n"
-    "     - **Reusable Chunks** *(one nested bullet per phrase)*: 1–2 high-value phrases wrapped in `<speak>` with plain-English notes.\n"
-    "     - **Connected Speech (Stage 0–1 Listening Cue)**: 1–2 quick bullet notes on linking, weak forms, or stress.\n"
-    "     - **Work Reuse**: 1 parallel sentence in a hardware/workplace context wrapped in `<speak>`.\n"
-    "2. Keep total `<speak>` tags focused at **5–7 per card** (headword/phrase, 2–3 key component words or collocations/relatives, 1–2 full sentences).\n"
-    "3. **BOTTOM SECTION — CHINESE REFERENCE**: Immediately follow the English section with a Markdown divider `---` "
-    "(no extra blank spacer), then `#### 中文速查` with:\n"
-    "   - **核心直觉**：2–6 个精准中文词点透本质画面；\n"
-    "   - **拆词速记** *(词组模式必填)*：逐个核心实词给出极简中文（如 `firm` 稳固牢靠 · `grasp` 抓紧/领会）；\n"
-    "   - **当前语境** *(仅提供了上下文时输出)*：结合上下文中 `[[...]]` 给出自然中文意译；\n"
-    "   - **避坑/助记**：1 句极简中文提醒（中式英语避坑、熟词词素锚点或音形记忆点）。\n\n"
-    f"{render_prompt_tag_rules()}"
+from backend.common.prompt_loader import (
+    DEFAULT_AUDIT_PROMPT_REL_PATH,
+    DEFAULT_LOOKUP_PROMPT_REL_PATH,
+    load_default_audit_prompt,
+    load_default_lookup_prompt,
+    load_prompt_file,
+    render_prompt_template,
 )
+from backend.common.tag_protocol import VALID_ACCENTS
+
+#: 默认首轮系统提示词（从仓库 ``prompts/lookup_card.md`` 加载并注入标签规则）
+DEFAULT_SYSTEM_PROMPT: str = load_default_lookup_prompt()
+
+#: 默认后台防幻觉审校系统提示词（从仓库 ``prompts/card_audit.md`` 加载并注入标签规则）
+DEFAULT_AUDIT_SYSTEM_PROMPT: str = load_default_audit_prompt()
 
 #: 支持的口音标识集合
 _VALID_ACCENTS = set(VALID_ACCENTS)
 
-#: 支持的划词取词策略集合
-_VALID_SELECTION_MODES = {"hybrid", "uia", "clipboard"}
+#: 支持的划词取词策略集合（兼容 Windows uia 与 macOS ax 命名）
+_VALID_SELECTION_MODES = {"hybrid", "uia", "ax", "clipboard"}
+
+
+def normalize_platform_name(platform_key: str | None = None) -> str:
+    """将 ``sys.platform`` 标识归一化为清晰的平台配置节名称。
+
+    :param platform_key: 可选显式平台标识（如 ``"darwin"``、``"win32"``、``"macos"``、``"windows"``）。
+    :returns: ``"macos"``、``"windows"`` 或小写原始平台名。
+    """
+    raw = (platform_key or sys.platform).strip().lower()
+    if raw in {"darwin", "macos", "mac"}:
+        return "macos"
+    if raw.startswith("win"):
+        return "windows"
+    return raw
+
+
+def default_hotkey_for_platform(platform_key: str | None = None) -> str:
+    """返回指定操作系统最符合日常键位习惯的默认双键划词热键。
+
+    :param platform_key: 可选显式平台标识；默认读取当前运行系统。
+    :returns: macOS 返回 ``"option+q"``，Windows 及其他平台返回 ``"alt+q"``。
+    """
+    if normalize_platform_name(platform_key) == "macos":
+        return "option+q"
+    return "alt+q"
+
+
+def format_hotkey_label(hotkey: str, *, platform_key: str | None = None) -> str:
+    """将热键配置字符串格式化为符合当前操作系统键位命名的人性化展示标签。
+
+    示例：
+    - macOS: ``"option+q"`` -> ``"Option + Q"``，``"cmd+shift+e"`` -> ``"Command + Shift + E"``
+    - Windows: ``"alt+q"`` -> ``"Alt + Q"``，``"ctrl+shift+f2"`` -> ``"Ctrl + Shift + F2"``
+
+    :param hotkey: 原始热键配置字符串。
+    :param platform_key: 可选目标平台标识；默认取当前运行系统。
+    :returns: 适合直接用于启动通知、菜单栏与卡片界面展示的热键文案。
+    """
+    platform_name = normalize_platform_name(platform_key)
+    parts = [part.strip().lower() for part in hotkey.split("+") if part.strip()]
+    if not parts:
+        return hotkey.strip()
+
+    if platform_name == "macos":
+        mod_display = {
+            "alt": "Option",
+            "option": "Option",
+            "opt": "Option",
+            "cmd": "Command",
+            "command": "Command",
+            "win": "Command",
+            "super": "Command",
+            "ctrl": "Control",
+            "control": "Control",
+            "shift": "Shift",
+        }
+    else:
+        mod_display = {
+            "alt": "Alt",
+            "option": "Alt",
+            "opt": "Alt",
+            "ctrl": "Ctrl",
+            "control": "Ctrl",
+            "shift": "Shift",
+            "win": "Win",
+            "super": "Win",
+            "cmd": "Win",
+            "command": "Win",
+        }
+
+    special_key_display = {
+        "space": "Space",
+        "enter": "Enter",
+        "return": "Return",
+        "tab": "Tab",
+        "esc": "Esc",
+        "escape": "Esc",
+    }
+
+    formatted: list[str] = []
+    for idx, part in enumerate(parts):
+        is_last = idx == len(parts) - 1
+        if not is_last and part in mod_display:
+            formatted.append(mod_display[part])
+        elif part in special_key_display:
+            formatted.append(special_key_display[part])
+        elif part.startswith("f") and part[1:].isdigit():
+            formatted.append(part.upper())
+        elif len(part) == 1:
+            formatted.append(part.upper())
+        else:
+            formatted.append(mod_display.get(part, part.capitalize()))
+    return " + ".join(formatted)
 
 
 @dataclass(frozen=True)
@@ -108,7 +149,9 @@ class LlmConfig:
     temperature: float = 0.3
     #: 单次回复最大输出 Token 数（必须大于 0）
     max_tokens: int = 1024
-    #: 指导模型输出 Markdown 与 ``<speak>`` 标签的系统提示词
+    #: 首轮学习卡片提示词文件路径（相对项目根目录，默认 ``prompts/lookup_card.md``）
+    prompt_file: str = DEFAULT_LOOKUP_PROMPT_REL_PATH
+    #: 渲染完毕的首轮学习卡片系统提示词文本
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
 
 
@@ -116,7 +159,7 @@ class LlmConfig:
 class SpeechConfig:
     """语音合成与内存缓存配置。"""
 
-    #: 主力本地语音引擎名称（默认纯本地离线 ``kokoro``，也可手动切换为 ``edge``）
+    #: 主力本地语音引擎名称（默认纯本地离线 ``kokoro``，也可切换为 ``edge``）
     engine: str = "kokoro"
     #: 兜底引擎名称（默认留空关闭在线兜底，保持纯本地低延迟体验）
     fallback_engine: str = ""
@@ -138,10 +181,10 @@ class SpeechConfig:
 
 @dataclass(frozen=True)
 class DesktopConfig:
-    """桌面悬浮窗与热键交互配置。"""
+    """桌面悬浮窗与按操作系统隔离的热键交互配置。"""
 
-    #: 全局划词唤起热键组合
-    hotkey: str = "alt+q"
+    #: 当前生效的全局划词唤起热键组合（macOS 默认 ``option+q``，Windows 默认 ``alt+q``）
+    hotkey: str = field(default_factory=default_hotkey_for_platform)
     #: 悬浮窗默认宽度（单位：像素，最小 300）
     window_width: int = 600
     #: 悬浮窗默认高度（单位：像素，最小 300）
@@ -150,8 +193,16 @@ class DesktopConfig:
     font_size: int = 13
     #: 是否默认保持窗口置顶
     always_on_top: bool = True
-    #: 划词取词策略（``hybrid``=普通软件 UIA + PDF/降级无痕剪贴板还原 | ``uia`` | ``clipboard``）
+    #: 划词取词策略（``hybrid`` | ``uia`` | ``ax`` | ``clipboard``）
     selection_mode: str = "hybrid"
+
+    def formatted_hotkey(self, *, platform_key: str | None = None) -> str:
+        """返回当前热键在目标平台下的人性化展示文案（如 ``Option + Q`` 或 ``Alt + Q``）。
+
+        :param platform_key: 可选显式平台标识。
+        :returns: 格式化后的热键标签字符串。
+        """
+        return format_hotkey_label(self.hotkey, platform_key=platform_key)
 
 
 @dataclass(frozen=True)
@@ -172,6 +223,10 @@ class GroundingConfig:
     enabled: bool = True
     #: 外部词典业务渠道配置文件名（相对项目根目录）
     sources_file: str = "grounding_sources.toml"
+    #: 后台审校系统提示词文件路径（相对项目根目录，默认 ``prompts/card_audit.md``）
+    audit_prompt_file: str = DEFAULT_AUDIT_PROMPT_REL_PATH
+    #: 渲染完毕的后台防幻觉审校系统提示词文本
+    audit_system_prompt: str = DEFAULT_AUDIT_SYSTEM_PROMPT
     #: 单个在线词典接口超时时间（单位：秒，必须大于 0）
     timeout_seconds: float = 6.0
     #: 检测到幻觉后自动替换的倒计时秒数（必须大于等于 1）
@@ -339,9 +394,6 @@ def _read_grounding_sources(
 ) -> tuple[GroundingSourceConfig, ...]:
     """加载公开的外部权威词典业务渠道配置文件（默认 ``grounding_sources.toml``）。
 
-    文件中仅包含公开 URL 模板及 ``.env`` 变量引用名（``offline_path_env`` / ``api_key_name``），
-    不含有任何本机私有路径或明文密钥；文件不存在时返回空元组。
-
     :param project_root: 项目根目录路径。
     :param sources_file: 工程配置中指定的业务数据源配置文件路径。
     :returns: 解析完成的 :class:`GroundingSourceConfig` 不可变元组。
@@ -385,6 +437,48 @@ def _read_grounding_sources(
     return tuple(sources)
 
 
+def _resolve_platform_desktop_config(
+    desktop_raw: dict[str, Any],
+    *,
+    platform_key: str | None = None,
+) -> DesktopConfig:
+    """按当前操作系统合并通用 ``[desktop]`` 与平台专属 ``[desktop.windows]`` / ``[desktop.macos]`` 配置。
+
+    热键解析优先级：
+    1. ``[desktop.<platform>].hotkey``（按平台彻底隔离 Windows ``alt+q`` 与 macOS ``option+q``）；
+    2. ``[desktop].hotkey``（向后兼容旧版顶层单字段写法）；
+    3. 平台内置默认值（macOS 为 ``option+q``，Windows 为 ``alt+q``）。
+
+    :param desktop_raw: TOML 中的 ``[desktop]`` 字典。
+    :param platform_key: 可选显式平台标识（便于跨平台单元测试）。
+    :returns: 解析后的 :class:`DesktopConfig` 实例。
+    """
+    platform_name = normalize_platform_name(platform_key)
+    sub_raw = desktop_raw.get(platform_name, {})
+    if not isinstance(sub_raw, dict):
+        raise ConfigError(f"配置文件 [desktop.{platform_name}] 必须为表结构。")
+
+    def _pick(field_name: str, default_val: Any) -> Any:
+        if field_name in sub_raw and sub_raw[field_name] is not None:
+            return sub_raw[field_name]
+        if field_name in desktop_raw and desktop_raw[field_name] is not None:
+            return desktop_raw[field_name]
+        return default_val
+
+    raw_hotkey = str(_pick("hotkey", default_hotkey_for_platform(platform_key))).strip()
+    if not raw_hotkey:
+        raw_hotkey = default_hotkey_for_platform(platform_key)
+
+    return DesktopConfig(
+        hotkey=raw_hotkey,
+        window_width=int(_pick("window_width", DesktopConfig.window_width)),
+        window_height=int(_pick("window_height", DesktopConfig.window_height)),
+        font_size=int(_pick("font_size", DesktopConfig.font_size)),
+        always_on_top=bool(_pick("always_on_top", DesktopConfig.always_on_top)),
+        selection_mode=str(_pick("selection_mode", DesktopConfig.selection_mode)).strip().lower(),
+    )
+
+
 def _validate_config(
     app_config: AppConfig,
     *,
@@ -407,6 +501,8 @@ def _validate_config(
         raise ConfigError("llm.temperature 必须在 0.0 到 2.0 之间。")
     if llm.max_tokens <= 0:
         raise ConfigError("llm.max_tokens 必须大于 0。")
+    if not llm.system_prompt.strip():
+        raise ConfigError("llm.system_prompt 不能为空。")
 
     if speech.default_accent not in _VALID_ACCENTS:
         raise ConfigError(f"speech.default_accent 必须为 {_VALID_ACCENTS} 之一。")
@@ -440,6 +536,8 @@ def _validate_config(
         raise ConfigError("grounding.audit_temperature 必须在 0.0 到 2.0 之间。")
     if grounding.audit_max_tokens <= 0:
         raise ConfigError("grounding.audit_max_tokens 必须大于 0。")
+    if not grounding.audit_system_prompt.strip():
+        raise ConfigError("grounding.audit_system_prompt 不能为空。")
 
     seen_source_ids: set[str] = set()
     for src in app_config.grounding_sources:
@@ -456,17 +554,25 @@ def _validate_config(
         raise ConfigError(f"未配置 {key_name}，请在项目根目录 .env 或环境变量中设置。")
 
 
-def load_app_config(project_root: Path, *, require_api_key: bool = False) -> AppConfig:
-    """加载并校验完整的项目配置与多密钥 ``.env`` 文件。
+def load_app_config(
+    project_root: Path,
+    *,
+    require_api_key: bool = False,
+    platform_key: str | None = None,
+) -> AppConfig:
+    """加载并校验完整的工程配置、公开提示词文件、词典渠道与多密钥 ``.env``。
 
     配置加载优先级：
-    1. 偏好配置：``config.toml`` > ``config.example.toml`` > 内置默认值；
-    2. 敏感密钥：非空系统环境变量 > ``.env`` > 兼容旧版 ``vocab_key``。
+    1. 工程配置：``config.toml`` > ``config.example.toml`` > 内置默认值；
+    2. 桌面配置：``[desktop.<macos|windows>]`` > ``[desktop]`` > 平台内置默认值；
+    3. 提示词资产：内联 ``system_prompt``（兼容旧配置） > ``prompts/*.md`` 提示词文件；
+    4. 敏感密钥：非空系统环境变量 > ``.env`` > 兼容旧版 ``vocab_key``。
 
     :param project_root: 项目根目录路径。
     :param require_api_key: 为 ``True`` 时，若当前提供方对应密钥缺失则立即报错。
+    :param platform_key: 可选显式平台标识（默认取当前 ``sys.platform``）。
     :returns: 经过校验的不可变 :class:`AppConfig` 实例。
-    :raises ConfigError: 当配置文件格式错误、字段越界或必填密钥缺失时抛出。
+    :raises ConfigError: 当配置文件格式错误、提示词缺失、字段越界或必填密钥缺失时抛出。
     """
     resolved_root = project_root.resolve()
     raw = _read_toml_data(resolved_root)
@@ -477,6 +583,21 @@ def load_app_config(project_root: Path, *, require_api_key: bool = False) -> App
     server_raw = raw.get("server", {})
     grounding_raw = raw.get("grounding", {})
 
+    prompt_file = (
+        str(llm_raw.get("prompt_file", DEFAULT_LOOKUP_PROMPT_REL_PATH)).strip()
+        or DEFAULT_LOOKUP_PROMPT_REL_PATH
+    )
+    inline_prompt = str(llm_raw.get("system_prompt", "")).strip()
+    resolved_system_prompt = (
+        render_prompt_template(inline_prompt)
+        if inline_prompt
+        else load_prompt_file(
+            resolved_root,
+            prompt_file,
+            default_rel_path=DEFAULT_LOOKUP_PROMPT_REL_PATH,
+        )
+    )
+
     llm = LlmConfig(
         provider=str(llm_raw.get("provider", LlmConfig.provider)),
         base_url=str(llm_raw.get("base_url", LlmConfig.base_url)),
@@ -484,7 +605,8 @@ def load_app_config(project_root: Path, *, require_api_key: bool = False) -> App
         timeout_seconds=float(llm_raw.get("timeout_seconds", LlmConfig.timeout_seconds)),
         temperature=float(llm_raw.get("temperature", LlmConfig.temperature)),
         max_tokens=int(llm_raw.get("max_tokens", LlmConfig.max_tokens)),
-        system_prompt=str(llm_raw.get("system_prompt", DEFAULT_SYSTEM_PROMPT)).strip() or DEFAULT_SYSTEM_PROMPT,
+        prompt_file=prompt_file,
+        system_prompt=resolved_system_prompt,
     )
 
     speech = SpeechConfig(
@@ -501,18 +623,26 @@ def load_app_config(project_root: Path, *, require_api_key: bool = False) -> App
         ),
     )
 
-    desktop = DesktopConfig(
-        hotkey=str(desktop_raw.get("hotkey", DesktopConfig.hotkey)),
-        window_width=int(desktop_raw.get("window_width", DesktopConfig.window_width)),
-        window_height=int(desktop_raw.get("window_height", DesktopConfig.window_height)),
-        font_size=int(desktop_raw.get("font_size", DesktopConfig.font_size)),
-        always_on_top=bool(desktop_raw.get("always_on_top", DesktopConfig.always_on_top)),
-        selection_mode=str(desktop_raw.get("selection_mode", DesktopConfig.selection_mode)).strip().lower(),
-    )
+    desktop = _resolve_platform_desktop_config(desktop_raw, platform_key=platform_key)
 
     server = ServerConfig(
         host=str(server_raw.get("host", ServerConfig.host)),
         port=int(server_raw.get("port", ServerConfig.port)),
+    )
+
+    audit_prompt_file = (
+        str(grounding_raw.get("audit_prompt_file", DEFAULT_AUDIT_PROMPT_REL_PATH)).strip()
+        or DEFAULT_AUDIT_PROMPT_REL_PATH
+    )
+    inline_audit_prompt = str(grounding_raw.get("audit_system_prompt", "")).strip()
+    resolved_audit_prompt = (
+        render_prompt_template(inline_audit_prompt)
+        if inline_audit_prompt
+        else load_prompt_file(
+            resolved_root,
+            audit_prompt_file,
+            default_rel_path=DEFAULT_AUDIT_PROMPT_REL_PATH,
+        )
     )
 
     grounding = GroundingConfig(
@@ -521,6 +651,8 @@ def load_app_config(project_root: Path, *, require_api_key: bool = False) -> App
             grounding_raw.get("sources_file", GroundingConfig.sources_file)
         ).strip()
         or GroundingConfig.sources_file,
+        audit_prompt_file=audit_prompt_file,
+        audit_system_prompt=resolved_audit_prompt,
         timeout_seconds=float(
             grounding_raw.get("timeout_seconds", GroundingConfig.timeout_seconds)
         ),

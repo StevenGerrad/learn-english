@@ -92,6 +92,9 @@ export interface PyWebViewApi {
   ) =>
     | Promise<{ expanded: boolean; width: number; height: number }>
     | { expanded: boolean; width: number; height: number };
+  open_accessibility_settings?: () =>
+    | Promise<{ trusted: boolean; executablePath: string }>
+    | { trusted: boolean; executablePath: string };
 }
 
 declare global {
@@ -99,5 +102,11 @@ declare global {
     pywebview?: {
       api?: PyWebViewApi;
     };
+    __LEARN_ENGLISH_PENDING_LOOKUP__?: {
+      text?: string;
+      contextSentence?: string | null;
+      sourceHint?: string | null;
+    } | null;
+    __LEARN_ENGLISH_PENDING_FOCUS__?: boolean;
   }
 }

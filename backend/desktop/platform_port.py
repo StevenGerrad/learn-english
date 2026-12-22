@@ -163,3 +163,9 @@ class DesktopPlatform:
     create_hotkey: Callable[[str, Callable[[], None]], HotkeyPort]
     #: 按显示/隐藏/退出回调创建托盘控制器的工厂函数
     create_tray: Callable[[Callable[[], None], Callable[[], None], Callable[[], None]], TrayPort]
+    #: 检查当前操作系统跨应用划词所需权限是否已就绪（Windows 默认恒为 True，macOS 检查辅助功能权限）
+    is_selection_permission_trusted: Callable[[], bool] = lambda: True
+    #: 打开跨应用划词权限指引弹窗或系统设置页（startup=True 表示启动期主动自检引导）
+    open_selection_permission_guide: Callable[[bool], dict[str, Any]] = (
+        lambda _startup=False: {"trusted": True, "executablePath": ""}
+    )

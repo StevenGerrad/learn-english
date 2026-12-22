@@ -38,26 +38,35 @@ from backend.desktop.platform_port import (
 _LOGGER = get_logger(__name__)
 
 #: 启动成功迷你提示浮窗逻辑宽高（像素）
-_TOAST_WIDTH = 280
+_TOAST_WIDTH = 340
 _TOAST_HEIGHT = 48
 #: 启动迷你提示自动关闭延迟（秒）
 _TOAST_DURATION_SECONDS = 2.5
 
 
-def _build_startup_toast_html(hotkey: str, *, hotkey_active: bool) -> str:
+def _build_startup_toast_html(
+    hotkey_label: str,
+    *,
+    hotkey_active: bool,
+    permission_trusted: bool = True,
+) -> str:
     """生成 2.5 秒自动消失的右下角迷你启动成功提示浮窗 HTML。
 
-    :param hotkey: 配置的全局划词热键名称。
+    :param hotkey_label: 已按平台格式化的全局划词热键展示标签（如 ``Option + Q`` 或 ``Alt + Q``）。
     :param hotkey_active: 全局热键是否成功注册。
+    :param permission_trusted: 跨应用划词所需的系统辅助功能权限是否已就绪。
     :returns: 内联样式自包含的 HTML 文档字符串。
     """
-    hotkey_text = html_lib.escape(hotkey.upper())
-    if hotkey_active:
-        dot_color = "#10b981"
-        title = f"learn-english 已启动 · {hotkey_text} 划词"
-    else:
+    hotkey_text = html_lib.escape(hotkey_label)
+    if not hotkey_active:
         dot_color = "#f59e0b"
         title = f"learn-english 已启动 · {hotkey_text} 被占用"
+    elif not permission_trusted:
+        dot_color = "#f59e0b"
+        title = "learn-english 已启动 · 划词权限见菜单栏"
+    else:
+        dot_color = "#10b981"
+        title = f"learn-english 已启动 · {hotkey_text} 划词"
 
     return (
         "<!doctype html><html><head><meta charset='utf-8'><style>"
@@ -113,8 +122,10 @@ class DesktopApp:
         self._platform: DesktopPlatform = platform or create_desktop_platform(config)
         #: 多态选区读取端口
         self._selection_reader: SelectionPort = selection_reader or self._platform.selection
-        #: 桌面运行期状态（记录热键是否注册成功）
-        self._runtime_status = RuntimeStatus()
+        #: 桌面运行期状态（记录热键是否注册成功及实时权限状态钩子）
+        self._runtime_status = RuntimeStatus(
+            check_accessibility=self._platform.is_selection_permission_trusted,
+        )
         #: 本地 FastAPI 应用实例
         self._fastapi_app = create_app(config, runtime_status=self._runtime_status)
         #: 本地 uvicorn 服务实例
@@ -141,6 +152,7 @@ class DesktopApp:
             get_last_show_time=lambda: self._last_show_monotonic,
             initial_pinned=False,
             get_window=lambda: self._window,
+            on_open_permission_settings=lambda: self._platform.open_selection_permission_guide(False),
         )
         #: 全局热键监听器
         self._hotkey_listener: HotkeyPort | None = None
@@ -272,8 +284,11 @@ class DesktopApp:
             "height": self._current_height,
         }
 
-    def _show_startup_toast(self) -> None:
-        """在主屏右下角弹出 2.5 秒后自动销毁的迷你启动成功提示浮窗。"""
+    def _show_startup_toast(self, *, permission_trusted: bool = True) -> None:
+        """在主屏右下角弹出 2.5 秒后自动销毁的迷你启动成功提示浮窗。
+
+        :param permission_trusted: 当前跨应用划词权限是否已就绪。
+        """
         work = self._platform.window_native.get_primary_work_area()
         tx, ty = compute_toast_position(
             _TOAST_WIDTH,
@@ -284,8 +299,9 @@ class DesktopApp:
             work.bottom,
         )
         toast_html = _build_startup_toast_html(
-            self._config.desktop.hotkey,
+            self._config.desktop.formatted_hotkey(),
             hotkey_active=self._runtime_status.hotkey_active,
+            permission_trusted=permission_trusted,
         )
         try:
             toast_window = webview.create_window(
@@ -318,14 +334,17 @@ class DesktopApp:
             _LOGGER.debug("弹出迷你启动提示浮窗失败", exc_info=True)
 
     def _on_webview_ready(self) -> None:
-        """WebView 主循环就绪回调：挂载原生失焦/全屏钩子、启动托盘/菜单栏并弹出启动提示。"""
+        """WebView 主循环就绪回调：挂载原生失焦/全屏钩子、启动托盘/菜单栏并执行启动权限自检。"""
         self._platform.window_native.attach_native_window_hooks(
             self._window,
             on_deactivate=self._js_api.on_window_blur,
         )
         if self._tray is not None:
             self._tray.start()
-        self._show_startup_toast()
+        permission_trusted = self._platform.is_selection_permission_trusted()
+        self._show_startup_toast(permission_trusted=permission_trusted)
+        if not permission_trusted:
+            self._platform.open_selection_permission_guide(True)
 
     def _on_hotkey_triggered(self) -> None:
         """响应全局热键：区分「应用内延伸查词」与「外部软件划词」两条路径。"""
@@ -370,6 +389,7 @@ class DesktopApp:
         if not selection.text:
             try:
                 self._window.evaluate_js(
+                    "window.__LEARN_ENGLISH_PENDING_FOCUS__ = true;"
                     "window.dispatchEvent(new CustomEvent('learn-english:focus-input'));"
                 )
             except Exception:
@@ -385,6 +405,7 @@ class DesktopApp:
             ensure_ascii=False,
         )
         script = (
+            f"window.__LEARN_ENGLISH_PENDING_LOOKUP__ = {payload_js};"
             "window.dispatchEvent(new CustomEvent('learn-english:lookup', "
             f"{{ detail: {payload_js} }}));"
         )

@@ -1,6 +1,6 @@
 # learn-english
 
-面向**原生英语思维培养**的 Windows 轻量级桌面划词学习助手：阅读 PDF、网页或英文文档时按下全局热键（默认 `Alt+Q`），在鼠标右下方弹出无边框悬浮卡片，极速流式渲染 **English-First** 学习笔记，并在后台隐式完成多源权威词典防幻觉核验与纯本地离线神经语音预热。
+面向**原生英语思维培养**的轻量级桌面划词学习助手。阅读 PDF、网页或英文文档时，按下全局热键（Windows 默认 `Alt+Q`，macOS 默认 `Option+Q`）即可在鼠标旁打开 **English-First** 学习卡片。卡片支持流式渲染、后台词典核验和语音预热。
 
 > 📖 **延伸阅读**：
 > - **[英语原生学习方法论与分阶段设计](docs/learning-methodology.md)** —— 详细介绍本项目的分阶段学习路线、三层词汇体系（Tier 1 / 2 / 3）、词素与熟词锚定原理、有序语义演变链设计。
@@ -48,12 +48,12 @@
 - 日志按 `{prefix}.{YYYY-MM-DD}.log` 分天记录（包含完整模型卡片输出与后台审校结果，便于学习复盘），新建当天日志时懒触发扫描并最多保留 **30 天**，同时自动屏蔽含密钥的第三方请求参数。
 
 ### 7. 轻量无感桌面交互
-- 双击根目录 [launch.vbs](launch.vbs) 无黑框后台启动，右下角弹出 2.5 秒迷你启动提示，重复双击自动接管重启；
+- Windows 双击 [launch.vbs](launch.vbs)，macOS 双击 [launch.command](launch.command)。右下角弹出 2.5 秒启动提示，重复双击会重启后台实例。
 - 支持鼠标右下方跟随弹出、点击外部自动隐藏至系统托盘、右上角 📌 固定锁、标题栏拖动与右下角自由调节宽高。
 
 ---
 
-## 快速开始
+## Windows 快速开始
 
 ### 1. 环境准备
 
@@ -101,6 +101,34 @@ pnpm --dir frontend run build
   ```
 
 ---
+
+## macOS 快速开始
+
+在项目根目录执行以下命令。已有 `.venv` 且依赖已安装时，可以跳过对应的安装步骤。
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -e .
+pnpm --dir frontend install
+pnpm --dir frontend run build
+chmod +x launch.command
+```
+
+使用 Python 3.12 或更新版本。首次配置时，将 `.env.example` 复制为 `.env` 并填写 `DEEPSEEK_API_KEY`，再将 `config.example.toml` 复制为 `config.toml`，把 `[speech]` 下的 `engine` 设置为 `"edge"`。
+
+在 Finder 中双击 [launch.command](launch.command)。脚本默认通过「终端」启动后台实例。首次跨应用划词需要在「系统设置 → 隐私与安全」中授权。
+
+**macOS 27.3 及更新版本**
+
+1. 打开「系统与App保护覆盖」，点击「添加」，在「最近请求」中选择「终端」。如果列表未显示终端，点击「选取App…」并选择 `/System/Applications/Utilities/Terminal.app`。
+2. 在授权对话框中点击「选取App」，添加需要划词的阅读应用，例如「文本编辑」。完成身份验证后，将该应用从默认的「先请求许可」改为允许「终端」随时控制，再点击「完成」。
+3. 再双击 `launch.command`。在已授权的阅读应用中选中一个英文词，按 `Option+Q`，确认卡片自动查询所选词。授权范围以选中文字时所在的 App 为准。在 ChatGPT 或 Chrome 中划词，需要分别在终端的权限详情中添加 ChatGPT 或 Chrome。
+
+**较早版本的 macOS**
+
+打开「辅助功能」（部分版本显示为「无障碍」），开启「终端」，再双击 `launch.command` 并测试划词。如果仍需要权限，点击卡片的「打开权限设置」复制实际 Python 路径，在辅助功能列表中点击「+」，按 `Command+Shift+G` 并粘贴路径，添加解释器后再重启。
+
+[本地运行状态](http://127.0.0.1:18765/api/config) 中，`hotkey_active` 表示全局热键是否注册。`accessibility_trusted` 报告系统级权限，按应用授权时以所选阅读应用中的实测划词结果为准。
 
 ## 运行单元测试
 
