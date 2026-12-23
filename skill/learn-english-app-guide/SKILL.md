@@ -3,8 +3,8 @@ name: learn-english-app-guide
 description: >-
   Learn English 桌面划词学习助手的全生命周期使用与工程运维指南。当用户或代理需要安装环境、
   初始化或修改配置（.env / config.toml / prompts / grounding_sources.toml）、构建或启动应用、
-  配置操作系统全局划词权限、了解日常卡片与双屏延伸交互、在代码/提示词迭代后执行热更新，
-  或排查无法取词、热键冲突、语音异常与日志时，激活并阅读本 Skill。
+  配置操作系统全局划词权限、启用可选扩展（本地 Kokoro 离线语音模型、韦氏词典 Key、Wiktionary 离线 StarDict 词库）、
+  了解日常卡片与双屏延伸交互、在代码/提示词迭代后执行热更新，或排查无法取词、热键冲突、语音异常与日志时，激活并阅读本 Skill。
 ---
 
 # Learn English App Guide
@@ -20,7 +20,7 @@ description: >-
 | 层级 | 文件路径 | Git 跟踪 | 职责与典型修改场景 |
 | :--- | :--- | :--- | :--- |
 | **1. 本机私有凭证** | `.env`（模板 `.env.example`） | 否（已忽略） | 存放 `DEEPSEEK_API_KEY`（必填），以及可选的 `MERRIAM_WEBSTER_API_KEY` 和本机 StarDict 离线词典具体文件路径 `WIKTIONARY_OFFLINE_PATH`（留空自动走免密钥在线词典核验）。 |
-| **2. 工程运行参数** | `config.toml`（模板 `config.example.toml`） | 否（仅模板入库） | 管理模型超时/温度、语音引擎（`kokoro` 离线或 `edge` 在线）、端口、悬浮窗尺寸，以及按平台隔离的热键 `[desktop.windows]`（默认 `alt+q`）与 `[desktop.macos]`（默认 `option+q`）。 |
+| **2. 工程运行参数** | `config.toml`（模板 `config.example.toml`） | 否（仅模板入库） | 管理模型超时/温度、语音引擎（默认开箱即用的在线 `edge`，可按需切换本地离线 `kokoro`）、端口、悬浮窗尺寸，以及按平台隔离的热键 `[desktop.windows]`（默认 `alt+q`）与 `[desktop.macos]`（默认 `option+q`）。 |
 | **3. 公开提示词资产** | `prompts/*.md` | **是** | 跨平台通用的纯 Markdown 系统提示词（`lookup_card.md` 首轮三模式学习卡片、`card_audit.md` 次轮防幻觉审校）；末尾 `{{TAG_PROTOCOL_RULES}}` 由加载器自动注入标签协议。 |
 | **4. 公开词典渠道** | `grounding_sources.toml` | **是** | 声明 Wiktionary、Merriam-Webster、FreeDictionaryAPI 等外部权威词典接口模板与 `.env` 变量引用名，不含明文密钥。 |
 
@@ -48,6 +48,17 @@ description: >-
 
 - **macOS 平台（含 `Learn English.app` 薄原生宿主打包、macOS 27.3+ 全局权限配置、免重授权代码热更新与排障）**：
   👉 阅读 **[references/macos.md](./references/macos.md)**
-- **Windows 平台（概览）**：
-  - 使用 Python 3.12+ 创建 `.venv` 并安装 `pip install -e ".[kokoro]"`，放置 `models/kokoro/` 权重并构建 `frontend/dist`；
-  - 日常双击根目录 `launch.vbs` 无黑框静默启动（重复双击自动平滑接管重启），系统托盘常驻监听 `Alt + Q`。
+- **Windows 平台（含 `.venv` 初始化、`launch.vbs` 静默单实例启动、系统托盘、UIPI 权限边界、迭代热更新与排障）**：
+  👉 阅读 **[references/windows.md](./references/windows.md)**
+
+---
+
+## 4. 按需启用可选增强能力（Windows / macOS 通用）
+
+首次安装只需在 `.env` 中配置 `DEEPSEEK_API_KEY` 即可开箱使用（默认在线 `edge` 语音 + 在线词典核验）。当用户需要进一步配置以下可选扩展时，请阅读跨平台通用指引：
+- 切换纯本地离线 **Kokoro-ONNX** 神经语音（含 `.[kokoro]` 安装与权重文件下载放置）；
+- 申请并配置免费 **Merriam-Webster（韦氏词典）** API Key；
+- 下载并配置 **Wiktionary 本地离线 StarDict 词库**；
+- 切换其他 OpenAI 兼容大模型。
+
+👉 阅读 **[references/optional-extensions.md](./references/optional-extensions.md)**

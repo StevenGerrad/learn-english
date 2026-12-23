@@ -39,8 +39,8 @@
   - **`<speak>`**：卡片内任意主词、搭配、同族词与完整例句均可点击即读；
   - **`<tier level="1|2|3">`** ：分色枚举徽章附带圆圈 `i` 悬停卡片，随时解释当前词汇层级对应的阶段 1–3 学习策略（详见 [学习方法论专篇](docs/learning-methodology.md)）。
 
-### 5. 纯本地离线神经语音（Kokoro-82M INT8）与优先级调度
-- 默认使用纯本地离线 `Kokoro-ONNX`（零网络波动），同时保留 `EdgeSpeechEngine` 多态实现可按需切换。
+### 5. 双引擎神经语音（开箱即用 Edge + 可选纯本地 Kokoro-82M）与优先级调度
+- 默认开箱采用 `EdgeSpeechEngine`（微软在线神经语音，零模型下载即可朗读），同时支持一键切换为纯本地离线 `Kokoro-ONNX`（零网络波动），两者实现同一多态 `SpeechEngine` 协议。
 - 支持流式阶段按卡片出现顺序并发预热、用户点击朗读即时插队抢占、单个单词音频异步落盘长期复用、3 秒超时告警与朗读中防重入轻提示。
 
 ### 6. 三层解耦配置与按天留存日志
@@ -55,6 +55,8 @@
 
 ## Windows 快速开始
 
+完整安装、托盘操作、迭代更新、排障指引详见 **[Learn English App Guide (Windows)](skill/learn-english-app-guide/references/windows.md)**；可选扩展（本地离线 Kokoro 语音模型、韦氏 Key、Wiktionary 离线词库）详见 **[可选增强能力与离线数据准备](skill/learn-english-app-guide/references/optional-extensions.md)**。
+
 ### 1. 环境准备
 
 - Windows 10 / 11（含 Edge WebView2 运行时）
@@ -66,27 +68,29 @@
 公开的外部词典渠道已直接内置于受 Git 跟踪的 [grounding_sources.toml](grounding_sources.toml) 中；本地仅需准备被 `.gitignore` 排除的 `.env`（及可选 `config.toml`）：
 
 ```powershell
-# 1) 本机私有凭证与离线词典文件路径配置：填入 DEEPSEEK_API_KEY，以及可选的韦氏 Key 与离线词典具体文件路径
+# 1) 本机私有凭证与离线词典文件路径配置：填入 DEEPSEEK_API_KEY（必填），以及可选的韦氏 Key 与离线词典具体文件路径
 Copy-Item .env.example .env
 
-# 2) 工程运行配置（可选，不复制则直接采用 config.example.toml 默认值）
+# 2) 工程运行配置（可选，不复制则直接采用 config.example.toml 默认值：默认在线 edge 语音 + Alt+Q 热键）
 Copy-Item config.example.toml config.toml
 ```
 
-> **可选免费权威词源增强（均在 `.env` 中填写）**：
+> **可选免费权威词源增强（均在 `.env` 中填写，详见 [optional-extensions.md](skill/learn-english-app-guide/references/optional-extensions.md)）**：
 > - **本地离线 StarDict**：将具体的词典文件路径（精确到 `.ifo` 或 `.dict.dz` 文件，例如 `WIKTIONARY_OFFLINE_PATH=F:\dicts\en-en\en-en.ifo`）填入 `.env`，即可启用亚毫秒级本地查词与词源核验；
 > - **Merriam-Webster（韦氏词典）**：可在 [dictionaryapi.com](https://dictionaryapi.com/register/index) 免费注册非商用 Collegiate Dictionary Key（1,000 次/天），填入 `.env` 中的 `MERRIAM_WEBSTER_API_KEY=` 后自动参与并发核验。
 
-### 3. 安装依赖、放置语音模型并构建前端
+### 3. 安装依赖并构建前端
 
 ```powershell
 py -3.12 -m venv .venv
-.\.venv\Scripts\pip.exe install -e ".[kokoro]"
+.\.venv\Scripts\pip.exe install -e .
 pnpm --dir frontend install
 pnpm --dir frontend run build
 ```
 
-将本地离线语音权重 `kokoro-v1.0.int8.onnx` 与 `voices-v1.0.bin` 放入项目根目录 `models/kokoro/`（已被 `.gitignore` 排除）。
+> **可选：启用纯本地离线 Kokoro 语音**（默认已配置开箱即用的在线 `edge` 语音，可按需切换）：
+> 1. 安装可选依赖：`.\.venv\Scripts\pip.exe install -e ".[kokoro]"`
+> 2. 按 [optional-extensions.md](skill/learn-english-app-guide/references/optional-extensions.md) 下载 `kokoro-v1.0.int8.onnx` 与 `voices-v1.0.bin` 放入 `models/kokoro/`，并将 `config.toml` 中 `[speech] engine` 改为 `"kokoro"`。
 
 ### 4. 启动应用
 
@@ -114,7 +118,7 @@ pnpm --dir frontend run build
 chmod +x launch.command
 ```
 
-1. **初始化配置**：将 `.env.example` 复制为 `.env` 并填写 `DEEPSEEK_API_KEY`；若未放置离线 Kokoro 模型，可将 `config.example.toml` 复制为 `config.toml` 并把 `[speech]` 下的 `engine` 设为 `"edge"`。
+1. **初始化配置**：将 `.env.example` 复制为 `.env` 并填写 `DEEPSEEK_API_KEY`（默认在线 `edge` 语音与在线词典核验即可开箱使用；如需启用本地 Kokoro 语音、韦氏 Key 或离线 StarDict 词库，详见 **[optional-extensions.md](skill/learn-english-app-guide/references/optional-extensions.md)**）。
 2. **构建并启动独立 App**：双击 [launch.command](launch.command)（首次运行会在 1 秒内自动于项目根目录生成薄原生宿主 **`Learn English.app`** 并启动；之后可直接双击 **`Learn English.app`** 启动，或点顶部菜单栏「重启应用」热重载代码变更）。
 3. **一次性全局划词授权（每台 Mac 仅首次需要）**：
    - **macOS 27.3+**：打开 **系统设置 → 隐私与安全性 → 系统与 App 保护覆盖**，点击 `+` 添加项目根目录下的 **`Learn English.app`**，选择 **「覆盖系统保护」**（一次授权覆盖全电脑任意浏览器、PDF 阅读器与编辑器，无需给终端授权）；

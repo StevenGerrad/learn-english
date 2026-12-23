@@ -159,8 +159,8 @@ class LlmConfig:
 class SpeechConfig:
     """语音合成与内存缓存配置。"""
 
-    #: 主力本地语音引擎名称（默认纯本地离线 ``kokoro``，也可切换为 ``edge``）
-    engine: str = "kokoro"
+    #: 主力语音引擎名称（默认开箱即用的在线 ``edge``，可按需切换为纯本地离线 ``kokoro``）
+    engine: str = "edge"
     #: 兜底引擎名称（默认留空关闭在线兜底，保持纯本地低延迟体验）
     fallback_engine: str = ""
     #: 默认朗读口音（``us`` 表示美音，``uk`` 表示英音）

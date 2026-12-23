@@ -23,8 +23,8 @@ max_tokens = 1024
 prompt_file = "prompts/lookup_card.md"
 
 [speech]
-# 主力语音引擎（kokoro=本地离线神经语音 | edge=微软在线语音，两者实现同一多态协议）
-engine = "kokoro"
+# 主力语音引擎（edge=微软在线神经语音，零模型开箱即用 | kokoro=纯本地离线神经语音，启用方法见 skill/learn-english-app-guide/references/optional-extensions.md）
+engine = "edge"
 # 兜底引擎（默认留空关闭在线自动兜底，避免网络波动导致等待；如需启用可改为 "edge"）
 fallback_engine = ""
 # 默认口音（us=美音 | uk=英音）

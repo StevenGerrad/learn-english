@@ -27,8 +27,8 @@ chmod +x launch.command
 1. **`.env`**（复制自 `.env.example`）：
    - 必填：`DEEPSEEK_API_KEY=sk-...`；
    - 可选留空：`MERRIAM_WEBSTER_API_KEY=` 与 `WIKTIONARY_OFFLINE_PATH=` 保持留空即可（系统会自动跳过韦氏，并使用免密钥的 Wiktionary 在线接口 + FreeDictionaryAPI 完成防幻觉核验）。
-2. **`config.toml`**（复制自 `config.example.toml`）：
-   - 若本机未下载 `models/kokoro/` 离线语音模型，将 `[speech]` 下的 `engine` 改为 `"edge"` 即可开箱朗读；
+2. **`config.toml`**（可选，复制自 `config.example.toml`）：
+   - 默认配置即使用在线 `edge` 语音（`[speech] engine = "edge"`），无需下载本地模型即可开箱朗读；如需启用纯本地离线 Kokoro 语音、韦氏 Key 或 Wiktionary 本地离线词库，见 **[optional-extensions.md](./optional-extensions.md)**；
    - macOS 默认热键位于 `[desktop.macos]` 下的 `hotkey = "option+q"`（界面自动展示为 `Option + Q`；如需更换双键热键如 `option+d`，修改此项后重启应用即可全界面联动生效）。
 
 ---
