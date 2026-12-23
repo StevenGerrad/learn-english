@@ -32,6 +32,9 @@ frontend/node_modules/
 frontend/dist/
 frontend/.vite/
 
+# macOS 本地构建的薄原生应用宿主包（首次运行自动按本机环境生成，避免跨架构二进制入库）
+Learn English.app/
+
 # 日志与系统临时文件
 *.log
 logs/

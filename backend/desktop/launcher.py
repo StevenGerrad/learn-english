@@ -334,10 +334,11 @@ class DesktopApp:
             _LOGGER.debug("弹出迷你启动提示浮窗失败", exc_info=True)
 
     def _on_webview_ready(self) -> None:
-        """WebView 主循环就绪回调：挂载原生失焦/全屏钩子、启动托盘/菜单栏并执行启动权限自检。"""
+        """WebView 主循环就绪回调：挂载原生失焦/重开/全屏钩子、启动托盘/菜单栏并执行启动权限自检。"""
         self._platform.window_native.attach_native_window_hooks(
             self._window,
             on_deactivate=self._js_api.on_window_blur,
+            on_reopen=self._show_window,
         )
         if self._tray is not None:
             self._tray.start()

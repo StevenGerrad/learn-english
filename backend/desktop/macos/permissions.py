@@ -1,7 +1,8 @@
-"""macOS 桌面适配层：辅助功能（Accessibility）权限启动自检、解释器真实路径提取与防遗忘配置引导。"""
+"""macOS 桌面适配层：``Learn English.app`` 全局划词权限自检、热重启与防遗忘配置引导。"""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -12,17 +13,38 @@ from backend.common.logging import get_logger
 
 _LOGGER = get_logger(__name__)
 
-#: macOS 系统设置 -> 隐私与安全性 -> 辅助功能 Deep Link
+#: 旧版 macOS 系统设置 -> 隐私与安全性 -> 辅助功能 Deep Link
 _ACCESSIBILITY_SETTINGS_URL = (
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 )
+#: macOS 27.3+ 系统设置 -> 隐私与安全性（系统与 App 保护覆盖所在页）
 _PRIVACY_SETTINGS_URL = "x-apple.systempreferences:com.apple.preference.security"
+
+#: 标准本地薄原生宿主应用包名称
+_APP_BUNDLE_NAME = "Learn English.app"
+
+
+def get_project_root() -> Path:
+    """返回当前项目根目录绝对路径。
+
+    :returns: 项目根目录 :class:`Path`。
+    """
+    return Path(__file__).resolve().parents[3]
+
+
+def get_app_bundle_path() -> Path:
+    """返回当前运行或项目根目录下的 ``Learn English.app`` 路径。
+
+    :returns: ``Learn English.app`` 路径对象。
+    """
+    env_bundle = os.environ.get("LEARN_ENGLISH_APP_BUNDLE", "").strip()
+    if env_bundle:
+        return Path(env_bundle)
+    return get_project_root() / _APP_BUNDLE_NAME
 
 
 def get_resolved_python_executable() -> str:
     """获取当前运行虚拟环境解析软链后的真实 Python 二进制绝对路径。
-
-    macOS TCC 在校验命令行 Python 进程权限时通常关联解析后的真实二进制（及启动终端）。
 
     :returns: 解析后的真实二进制路径字符串。
     """
@@ -33,20 +55,28 @@ def get_resolved_python_executable() -> str:
 
 
 def supports_app_scoped_accessibility() -> bool:
-    """检测当前 macOS 是否提供按目标 App 授权的辅助功能接口。"""
+    """检测当前 macOS 是否启用了 macOS 27.3+ 的「系统与 App 保护覆盖」权限模型。
+
+    :returns: 支持新版权限接口返回 ``True``，否则返回 ``False``。
+    """
     import ApplicationServices as AS
 
     return hasattr(AS, "kAXTrustedCheckOptionTargetBundleIdentifier")
 
 
 def is_accessibility_trusted(
-    *, prompt_system: bool = False, target_pid: int | None = None,
+    *,
+    prompt_system: bool = False,
+    target_pid: int | None = None,
 ) -> bool:
-    """检查当前进程是否已获得 macOS 辅助功能（Accessibility）跨应用取词权限。
+    """检查当前进程是否已获得跨应用取词权限。
 
-    :param prompt_system: 为 ``True`` 时请求系统将当前进程注册到辅助功能列表并弹出系统提示。
-    :param target_pid: 可选目标进程。较新的 macOS 可以单独授权该进程对应的 App。
-    :returns: 已获授权返回 ``True``，未获授权返回 ``False``。
+    - ``target_pid=None``：检查是否已获得全局跨应用权限（macOS 27.3+ 对应「覆盖系统保护」）；
+    - ``target_pid=<pid>``：检查是否至少对当前前台目标进程拥有取词权限（同时兼容全局授权与按应用授权）。
+
+    :param prompt_system: 为 ``True`` 时请求系统弹出权限提示。
+    :param target_pid: 可选前台目标应用 PID。
+    :returns: 已获授权返回 ``True``，否则返回 ``False``。
     """
     try:
         import ApplicationServices as AS
@@ -57,65 +87,135 @@ def is_accessibility_trusted(
                 return bool(AS.AXIsProcessTrustedWithOptions({AS.kAXTrustedCheckOptionPrompt: True}))
             return bool(AS.AXIsProcessTrusted())
 
+        # 全局权限已开启时直接放行一切应用（含无 bundleIdentifier 的命令行窗口）
+        global_trusted = bool(
+            AS.AXIsProcessTrustedWithOptions(
+                {
+                    AS.kAXTrustedCheckOptionPrompt: False,
+                    target_key: AS.kAXTrustedCheckTargetAllApplications,
+                }
+            )
+        )
+        if global_trusted:
+            return True
+
         if target_pid is None:
-            target = AS.kAXTrustedCheckTargetAllApplications
-        else:
-            from AppKit import NSRunningApplication
+            if prompt_system:
+                return bool(
+                    AS.AXIsProcessTrustedWithOptions(
+                        {
+                            AS.kAXTrustedCheckOptionPrompt: True,
+                            target_key: AS.kAXTrustedCheckTargetAllApplications,
+                        }
+                    )
+                )
+            return False
 
-            app = NSRunningApplication.runningApplicationWithProcessIdentifier_(target_pid)
-            target = app.bundleIdentifier() if app is not None else None
-            if not target:
-                return False
+        from AppKit import NSRunningApplication
 
-        return bool(AS.AXIsProcessTrustedWithOptions({
-            AS.kAXTrustedCheckOptionPrompt: prompt_system,
-            target_key: target,
-        }))
+        app = NSRunningApplication.runningApplicationWithProcessIdentifier_(target_pid)
+        target_bundle_id = app.bundleIdentifier() if app is not None else None
+        if not target_bundle_id:
+            return False
+
+        return bool(
+            AS.AXIsProcessTrustedWithOptions(
+                {
+                    AS.kAXTrustedCheckOptionPrompt: prompt_system,
+                    target_key: target_bundle_id,
+                }
+            )
+        )
     except Exception:
         _LOGGER.debug("检查 macOS AXIsProcessTrusted 状态失败", exc_info=True)
         return False
 
 
-def open_accessibility_settings() -> dict[str, Any]:
-    """打开权限设置，并在旧版 macOS 上复制 Python 解释器路径。
+def restart_macos_application() -> None:
+    """免重新编译热重启 ``Learn English.app``，自动由单实例接管机制平滑替换当前进程。
 
-    :returns: 包含当前 ``trusted`` 状态与已复制 ``executablePath`` 的字典。
+    在修改了 ``backend/`` 代码、``prompts/*.md`` 提示词、``config.toml`` 或完成系统权限配置后，
+    调用本函数可在保持 ``.app`` 签名不变的前提下于 0.2s 内热重载全部变更。
+    """
+    app_bundle = get_app_bundle_path()
+    try:
+        if app_bundle.is_dir():
+            subprocess.Popen(
+                [
+                    "/usr/bin/open",
+                    "-n",
+                    str(app_bundle),
+                    "--args",
+                    "--app-id",
+                    "learn-english",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return
+
+        subprocess.Popen(
+            [sys.executable, "-m", "backend.main", "--app-id", "learn-english"],
+            cwd=str(get_project_root()),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except Exception:
+        _LOGGER.error("触发 macOS 应用热重启失败", exc_info=True)
+
+
+def open_accessibility_settings() -> dict[str, Any]:
+    """在访达中定位 ``Learn English.app``（方便拖入或点选）并打开对应的系统隐私与安全性设置页。
+
+    :returns: 包含 ``trusted`` 状态与目标路径 ``executablePath`` 的字典。
     """
     scoped_access = supports_app_scoped_accessibility()
-    real_exec = "" if scoped_access else get_resolved_python_executable()
-    if real_exec:
-        try:
-            subprocess.run(
-                ["/usr/bin/pbcopy"],
-                input=real_exec,
-                text=True,
-                timeout=2.0,
-                check=True,
-            )
-        except (OSError, subprocess.SubprocessError):
-            real_exec = ""
-            _LOGGER.debug("通过 pbcopy 复制 Python 解释器路径失败", exc_info=True)
-
-    trusted = is_accessibility_trusted(prompt_system=not scoped_access)
+    app_bundle = get_app_bundle_path()
+    target_path = str(app_bundle if app_bundle.is_dir() else Path(get_resolved_python_executable()))
 
     try:
         subprocess.run(
-            ["/usr/bin/open", _PRIVACY_SETTINGS_URL if scoped_access else _ACCESSIBILITY_SETTINGS_URL],
+            ["/usr/bin/pbcopy"],
+            input=target_path,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+    except Exception:
+        _LOGGER.debug("复制应用路径到剪贴板时忽略异常", exc_info=True)
+
+    # 若 Learn English.app 已生成，在 Finder 中高亮定位该 .app，用户可直接拖进系统设置列表
+    if app_bundle.is_dir():
+        try:
+            subprocess.run(
+                ["/usr/bin/open", "-R", str(app_bundle)],
+                capture_output=True,
+                timeout=3.0,
+                check=False,
+            )
+        except Exception:
+            pass
+
+    trusted = is_accessibility_trusted(prompt_system=not scoped_access)
+    settings_url = _PRIVACY_SETTINGS_URL if scoped_access else _ACCESSIBILITY_SETTINGS_URL
+    try:
+        subprocess.run(
+            ["/usr/bin/open", settings_url],
             capture_output=True,
             timeout=3.0,
-            check=True,
+            check=False,
         )
-    except (OSError, subprocess.SubprocessError):
-        _LOGGER.warning("打开 macOS 系统辅助功能设置页面失败", exc_info=True)
-        raise
+    except Exception:
+        _LOGGER.warning("打开 macOS 系统隐私设置页面失败", exc_info=True)
 
-    return {"trusted": trusted, "executablePath": real_exec}
+    return {"trusted": trusted, "executablePath": target_path}
 
 
 def show_accessibility_guide_dialog(*, startup: bool = False) -> None:
-    """在后台线程显示 macOS 辅助功能授权指引。
+    """在后台守护线程展示针对 ``Learn English.app`` 一次性全局授权的配置指引弹窗。
 
-    :param startup: ``True`` 表示应用启动自检发现未授权时主动弹出；``False`` 表示用户从菜单栏主动打开。
+    :param startup: ``True`` 表示启动自检未获全局权限时主动弹出；``False`` 表示用户从菜单栏主动查看。
     """
 
     def _run_dialog() -> None:
@@ -124,29 +224,31 @@ def show_accessibility_guide_dialog(*, startup: bool = False) -> None:
             return
 
         scoped_access = supports_app_scoped_accessibility()
-        button_label = "打开系统设置" if scoped_access else "复制路径并打开系统设置"
-        if scoped_access:
-            guide_text = (
-                "1. 打开「隐私与安全 → 系统与App保护覆盖」。\n"
-                "2. 点击「添加」，从「最近请求」选择启动脚本的「终端」。\n"
-                "3. 点击「选取App」，添加需要划词的阅读应用，完成验证并允许随时控制该应用。\n"
-                "4. 双击 launch.command，然后在已授权的应用中选中文字并按划词热键。"
-            )
-        else:
-            guide_text = (
-                "1. 打开「隐私与安全 → 辅助功能」。\n"
-                "2. 开启启动脚本所用的终端，然后双击 launch.command。\n"
-                "3. 如果重启后仍提示缺少权限，点击列表的「+」，按 Command+Shift+G，"
-                "粘贴下方的解释器路径，再开启解释器权限并重启。\n"
-                f"   {get_resolved_python_executable()}"
-            )
+        app_bundle = get_app_bundle_path()
+        button_label = "定位 App 并打开系统设置"
 
         if trusted:
-            header = "✅ 当前 macOS 辅助功能权限已就绪，跨应用划词可正常使用。"
-        elif scoped_access:
-            header = "按阅读应用配置划词权限"
+            header = "✅ Learn English 已拥有全局跨应用划词权限，可在全电脑任意软件中按热键划词。"
         else:
-            header = "⚠️ 当前尚未开启 macOS 辅助功能权限（跨软件读取选中词会被系统拦截）。"
+            header = "⚠️ Learn English 尚未配置全局跨应用划词权限（仅需首次配置一次）。"
+
+        if scoped_access:
+            guide_text = (
+                "【macOS 27.3+ 一次性全局授权步骤】\n"
+                "1. 点击下方按钮，会自动打开「隐私与安全性」并在访达中高亮 Learn English.app；\n"
+                "2. 进入「系统与 App 保护覆盖」，点击「+」添加项目目录下的 Learn English.app（也可直接从访达拖入）；\n"
+                "3. 在授权方式中选择「覆盖系统保护」（不要选“选取 App”，选全局覆盖即可在 Chrome / Edge / ChatGPT / PDF / IDE 等任意软件通用，且无需给终端授权）；\n"
+                "4. 完成验证后，点击屏幕顶部菜单栏图标的「重启应用」即可永久生效。\n\n"
+                f"应用位置：{app_bundle}"
+            )
+        else:
+            guide_text = (
+                "【macOS 辅助功能一次性授权步骤】\n"
+                "1. 点击下方按钮打开「隐私与安全性 → 辅助功能」并在访达中高亮 Learn English.app；\n"
+                "2. 点击列表左下角「+」添加 Learn English.app（或直接拖入列表）并开启开关；\n"
+                "3. 完成后点击顶部菜单栏图标的「重启应用」即可永久生效。\n\n"
+                f"应用位置：{app_bundle}"
+            )
 
         apple_script = (
             "on run argv\n"
@@ -154,7 +256,7 @@ def show_accessibility_guide_dialog(*, startup: bool = False) -> None:
             "  set dlgMsg to item 2 of argv\n"
             "  set actionLabel to item 3 of argv\n"
             "  set res to display dialog dlgMsg with title dlgTitle "
-            'buttons {"关闭", actionLabel} default button actionLabel\n'
+            'buttons {"稍后配置", actionLabel} default button actionLabel\n'
             "  return button returned of res\n"
             "end run"
         )
@@ -165,7 +267,7 @@ def show_accessibility_guide_dialog(*, startup: bool = False) -> None:
                     "-e",
                     apple_script,
                     "--",
-                    "learn-english · macOS 辅助功能权限指引",
+                    "Learn English · macOS 全局划词权限指引",
                     f"{header}\n\n{guide_text}",
                     button_label,
                 ],
@@ -177,7 +279,7 @@ def show_accessibility_guide_dialog(*, startup: bool = False) -> None:
             if completed.stdout.strip() == button_label:
                 open_accessibility_settings()
         except Exception:
-            _LOGGER.debug("展示 macOS 辅助功能引导弹窗时忽略异常", exc_info=True)
+            _LOGGER.debug("展示 macOS 权限引导弹窗时忽略异常", exc_info=True)
 
     threading.Thread(
         target=_run_dialog,
@@ -187,21 +289,18 @@ def show_accessibility_guide_dialog(*, startup: bool = False) -> None:
 
 
 def handle_permission_guide_action(startup: bool = False) -> dict[str, Any]:
-    """统一响应平台端口的权限引导请求。
+    """统一响应平台端口的权限自检与引导请求。
 
-    - ``startup=True``：较早版本在启动自检未授权时弹出授权指引；
-    - ``startup=False``：打开系统设置页，较早版本同时复制解释器路径。
-
-    :param startup: 是否为启动期主动引导。
+    :param startup: ``True`` 表示启动期主动自检；``False`` 表示用户在卡片横幅主动点击跳转。
     :returns: 包含当前 ``trusted`` 状态与 ``executablePath`` 的字典。
     """
     if startup:
         trusted = is_accessibility_trusted(prompt_system=False)
-        if not trusted and not supports_app_scoped_accessibility():
-            _LOGGER.warning("启动自检：当前尚未授予 macOS 辅助功能权限，正在显示授权指引")
+        if not trusted:
+            _LOGGER.warning("启动自检：Learn English 尚未获得全局划词权限，已弹出配置引导框")
             show_accessibility_guide_dialog(startup=True)
         return {
             "trusted": trusted,
-            "executablePath": get_resolved_python_executable(),
+            "executablePath": str(get_app_bundle_path()),
         }
     return open_accessibility_settings()

@@ -468,20 +468,14 @@ export function App() {
 
   const handleOpenAccessibilitySettings = async () => {
     try {
-      const res = await window.pywebview?.api?.open_accessibility_settings?.();
-      if (!res) {
-        showToast("请在 macOS 系统设置的「隐私与安全」中配置划词权限", "warning", 3500);
-      } else if (res.executablePath) {
-        showToast(
-          "如需添加 Python，可按 Command+Shift+G 粘贴已复制的路径",
-          "warning",
-          4200,
-        );
-      } else {
-        showToast("请在「隐私与安全」中按系统版本配置划词权限", "warning", 3500);
-      }
+      await window.pywebview?.api?.open_accessibility_settings?.();
+      showToast(
+        "已在访达定位 Learn English.app 并打开系统设置，授权后点菜单栏「重启应用」即可生效",
+        "warning",
+        4500,
+      );
     } catch {
-      showToast("请在 macOS 系统设置的「隐私与安全」中配置划词权限", "warning", 3500);
+      showToast("请在 macOS 系统设置的「隐私与安全性」中为 Learn English.app 开启全局权限", "warning", 3500);
     }
   };
 
@@ -520,15 +514,16 @@ export function App() {
       {backendOnline && isMac && !accessibilityTrusted && !externalSelectionRead && (
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
           <div className="leading-relaxed">
-            <strong>无法划词时，请检查 macOS 权限。</strong>{" "}
-            macOS 27.3 起，在「系统与App保护覆盖」中为「终端」选取阅读应用。较早版本使用「辅助功能」。
+            <strong>需配置全局划词权限（仅首次）：</strong>{" "}
+            在「隐私与安全性 → 系统与 App 保护覆盖（或辅助功能）」中添加{" "}
+            <code className="font-mono">Learn English.app</code> 并选择<strong>「覆盖系统保护」</strong>，完成后点顶部菜单栏「重启应用」。
           </div>
           <button
             type="button"
             onClick={handleOpenAccessibilitySettings}
             className="shrink-0 cursor-pointer rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-amber-700"
           >
-            打开权限设置
+            定位 App 并去授权
           </button>
         </div>
       )}

@@ -290,11 +290,13 @@ class MacosWindowNativeAdapter:
         window: Any,
         *,
         on_deactivate: Callable[[], object],
+        on_reopen: Callable[[], object] | None = None,
     ) -> None:
-        """在 Cocoa 窗体就绪后切换菜单栏常驻模式、开启全屏 Space 辅助悬浮并挂载失焦收起监听。
+        """在 Cocoa 窗体就绪后切换菜单栏常驻模式、开启全屏 Space 辅助悬浮、二次打开唤醒并挂载失焦收起监听。
 
         :param window: ``pywebview`` 窗口对象。
         :param on_deactivate: 窗口失去 Key 焦点（点击卡片外部）时的回调。
+        :param on_reopen: 应用已在后台运行时用户再次双击 ``Learn English.app`` 图标的唤醒回调。
         """
         if window is None:
             return
@@ -302,10 +304,37 @@ class MacosWindowNativeAdapter:
         def _attach() -> None:
             import AppKit
             from Foundation import NSNotificationCenter
+            import objc
 
             app = AppKit.NSApplication.sharedApplication()
             # 设为 Accessory 菜单栏工具模式：不占用 Dock 图标，且支持在全屏应用 Space 上方悬浮
             app.setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory)
+
+            # 注入 applicationShouldHandleReopen:hasVisibleWindows:，支持后台驻留时双击 App 图标直接呼出主卡片
+            delegate = app.delegate()
+            if delegate is not None and on_reopen is not None:
+                try:
+                    delegate_cls = type(delegate)
+                    if not delegate.respondsToSelector_("applicationShouldHandleReopen:hasVisibleWindows:"):
+                        def _handle_reopen(_self: Any, _sender: Any, _has_visible: bool) -> bool:
+                            cb = getattr(_self, "_learn_english_reopen_cb", None)
+                            if cb is not None:
+                                dispatch_to_worker(cb, name="learn-english-reopen-mac")
+                            return True
+
+                        sel = objc.selector(
+                            _handle_reopen,
+                            selector=b"applicationShouldHandleReopen:hasVisibleWindows:",
+                            signature=b"Z@:@Z",
+                        )
+                        objc.classAddMethod(
+                            delegate_cls,
+                            b"applicationShouldHandleReopen:hasVisibleWindows:",
+                            sel,
+                        )
+                    delegate._learn_english_reopen_cb = on_reopen
+                except Exception:
+                    _LOGGER.debug("注册 macOS App Reopen 唤醒回调时忽略异常", exc_info=True)
 
             screens = list(AppKit.NSScreen.screens() or [])
             # 对齐 pywebview BrowserView.screen 至主屏坐标系，确保多屏 move(x, y) 零偏移

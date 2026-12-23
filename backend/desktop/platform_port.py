@@ -138,11 +138,13 @@ class WindowNativePort(Protocol):
         window: Any,
         *,
         on_deactivate: Callable[[], object],
+        on_reopen: Callable[[], object] | None = None,
     ) -> None:
-        """在 WebView 窗体就绪后挂载原生失焦自动收起或 macOS 全屏 Space 悬浮属性。
+        """在 WebView 窗体就绪后挂载原生失焦自动收起、二次打开唤醒或 macOS 全屏 Space 悬浮属性。
 
         :param window: ``pywebview`` 窗口对象。
         :param on_deactivate: 窗口失焦（点击弹窗外部）时的回调。
+        :param on_reopen: 用户在应用已驻留后台时再次双击应用图标的唤醒回调。
         """
         ...
 

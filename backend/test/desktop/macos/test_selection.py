@@ -172,10 +172,14 @@ class TestMacosSelection(unittest.TestCase):
             self.assertTrue(is_accessibility_trusted(target_pid=123))
 
         running_application.runningApplicationWithProcessIdentifier_.assert_called_once_with(123)
-        self.assertEqual(check_options.call_args_list, [
-            call({"prompt": False, "target": "*"}),
-            call({"prompt": False, "target": "com.apple.TextEdit"}),
-        ])
+        self.assertEqual(
+            check_options.call_args_list,
+            [
+                call({"prompt": False, "target": "*"}),
+                call({"prompt": False, "target": "*"}),
+                call({"prompt": False, "target": "com.apple.TextEdit"}),
+            ],
+        )
 
 
 if __name__ == "__main__":

@@ -7,7 +7,10 @@ from typing import Any
 
 from backend.common.logging import get_logger
 from backend.desktop.macos.dispatch import dispatch_to_worker, run_on_main_thread
-from backend.desktop.macos.permissions import show_accessibility_guide_dialog
+from backend.desktop.macos.permissions import (
+    restart_macos_application,
+    show_accessibility_guide_dialog,
+)
 
 _LOGGER = get_logger(__name__)
 
@@ -36,13 +39,20 @@ def _get_menu_target_class() -> Any:
                 Callable[[], None],
                 Callable[[], None],
                 Callable[[], None],
+                Callable[[], None],
             ],
         ) -> Any:
-            """绑定显示、隐藏、权限指引与退出回调函数。"""
+            """绑定显示、隐藏、热重启、权限指引与退出回调函数。"""
             self = objc.super(_LearnEnglishStatusMenuTarget, self).init()
             if self is None:
                 return None
-            self._on_show, self._on_hide, self._on_perm_guide, self._on_quit = callbacks
+            (
+                self._on_show,
+                self._on_hide,
+                self._on_restart,
+                self._on_perm_guide,
+                self._on_quit,
+            ) = callbacks
             return self
 
         @objc.IBAction
@@ -56,8 +66,13 @@ def _get_menu_target_class() -> Any:
             dispatch_to_worker(self._on_hide, name="learn-english-tray-hide")
 
         @objc.IBAction
+        def handleRestart_(self, _sender: Any) -> None:
+            """响应「重启应用」菜单项（免重编热重载最新代码与配置）。"""
+            dispatch_to_worker(self._on_restart, name="learn-english-tray-restart")
+
+        @objc.IBAction
         def handlePermissionGuide_(self, _sender: Any) -> None:
-            """响应「辅助功能权限指引...」菜单项。"""
+            """响应「全局划词权限指引...」菜单项。"""
             dispatch_to_worker(self._on_perm_guide, name="learn-english-tray-perm")
 
         @objc.IBAction
@@ -117,6 +132,7 @@ class MacosTrayAdapter:
         on_show: Callable[[], None],
         on_hide: Callable[[], None],
         on_quit: Callable[[], None],
+        on_restart: Callable[[], None] | None = None,
         on_permission_guide: Callable[[], None] | None = None,
     ) -> None:
         """初始化 macOS 状态栏菜单控制器。
@@ -125,7 +141,8 @@ class MacosTrayAdapter:
         :param on_show: 点击「显示学习卡片」时的回调。
         :param on_hide: 点击「隐藏窗口」时的回调。
         :param on_quit: 点击「退出」时的回调。
-        :param on_permission_guide: 点击「辅助功能权限指引...」时的回调。
+        :param on_restart: 点击「重启应用」时的热重启回调。
+        :param on_permission_guide: 点击「全局划词权限指引...」时的回调。
         """
         #: 已格式化的热键展示名称
         self._hotkey_label = hotkey_label
@@ -135,7 +152,9 @@ class MacosTrayAdapter:
         self._on_hide = on_hide
         #: 退出应用回调
         self._on_quit = on_quit
-        #: 辅助功能权限指引回调
+        #: 免重编热重启回调
+        self._on_restart = on_restart or restart_macos_application
+        #: 划词权限指引回调
         self._on_permission_guide = on_permission_guide or (
             lambda: show_accessibility_guide_dialog(startup=False)
         )
@@ -162,13 +181,14 @@ class MacosTrayAdapter:
                     button.setImage_(icon)
                 else:
                     button.setTitle_("LE")
-                button.setToolTip_(f"learn-english · {self._hotkey_label} 划词")
+                button.setToolTip_(f"Learn English · {self._hotkey_label} 划词")
 
             target_cls = _get_menu_target_class()
             target = target_cls.alloc().initWithCallbacks_(
                 (
                     self._on_show,
                     self._on_hide,
+                    self._on_restart,
                     self._on_permission_guide,
                     self._on_quit,
                 )
@@ -193,8 +213,16 @@ class MacosTrayAdapter:
 
             menu.addItem_(AppKit.NSMenuItem.separatorItem())
 
+            restart_item = AppKit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+                "重启应用（热加载配置/代码）",
+                "handleRestart:",
+                "r",
+            )
+            restart_item.setTarget_(target)
+            menu.addItem_(restart_item)
+
             perm_item = AppKit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
-                "辅助功能权限指引...",
+                "全局划词权限指引...",
                 "handlePermissionGuide:",
                 "",
             )

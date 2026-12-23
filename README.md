@@ -104,7 +104,7 @@ pnpm --dir frontend run build
 
 ## macOS 快速开始
 
-在项目根目录执行以下命令。已有 `.venv` 且依赖已安装时，可以跳过对应的安装步骤。
+完整安装、App 打包、全局授权、日常使用与免重授权代码热更新指南详见 **[Learn English App Guide (macOS)](skill/learn-english-app-guide/references/macos.md)**。
 
 ```bash
 python3 -m venv .venv
@@ -114,21 +114,12 @@ pnpm --dir frontend run build
 chmod +x launch.command
 ```
 
-使用 Python 3.12 或更新版本。首次配置时，将 `.env.example` 复制为 `.env` 并填写 `DEEPSEEK_API_KEY`，再将 `config.example.toml` 复制为 `config.toml`，把 `[speech]` 下的 `engine` 设置为 `"edge"`。
-
-在 Finder 中双击 [launch.command](launch.command)。脚本默认通过「终端」启动后台实例。首次跨应用划词需要在「系统设置 → 隐私与安全」中授权。
-
-**macOS 27.3 及更新版本**
-
-1. 打开「系统与App保护覆盖」，点击「添加」，在「最近请求」中选择「终端」。如果列表未显示终端，点击「选取App…」并选择 `/System/Applications/Utilities/Terminal.app`。
-2. 在授权对话框中点击「选取App」，添加需要划词的阅读应用，例如「文本编辑」。完成身份验证后，将该应用从默认的「先请求许可」改为允许「终端」随时控制，再点击「完成」。
-3. 再双击 `launch.command`。在已授权的阅读应用中选中一个英文词，按 `Option+Q`，确认卡片自动查询所选词。授权范围以选中文字时所在的 App 为准。在 ChatGPT 或 Chrome 中划词，需要分别在终端的权限详情中添加 ChatGPT 或 Chrome。
-
-**较早版本的 macOS**
-
-打开「辅助功能」（部分版本显示为「无障碍」），开启「终端」，再双击 `launch.command` 并测试划词。如果仍需要权限，点击卡片的「打开权限设置」复制实际 Python 路径，在辅助功能列表中点击「+」，按 `Command+Shift+G` 并粘贴路径，添加解释器后再重启。
-
-[本地运行状态](http://127.0.0.1:18765/api/config) 中，`hotkey_active` 表示全局热键是否注册。`accessibility_trusted` 报告系统级权限，按应用授权时以所选阅读应用中的实测划词结果为准。
+1. **初始化配置**：将 `.env.example` 复制为 `.env` 并填写 `DEEPSEEK_API_KEY`；若未放置离线 Kokoro 模型，可将 `config.example.toml` 复制为 `config.toml` 并把 `[speech]` 下的 `engine` 设为 `"edge"`。
+2. **构建并启动独立 App**：双击 [launch.command](launch.command)（首次运行会在 1 秒内自动于项目根目录生成薄原生宿主 **`Learn English.app`** 并启动；之后可直接双击 **`Learn English.app`** 启动，或点顶部菜单栏「重启应用」热重载代码变更）。
+3. **一次性全局划词授权（每台 Mac 仅首次需要）**：
+   - **macOS 27.3+**：打开 **系统设置 → 隐私与安全性 → 系统与 App 保护覆盖**，点击 `+` 添加项目根目录下的 **`Learn English.app`**，选择 **「覆盖系统保护」**（一次授权覆盖全电脑任意浏览器、PDF 阅读器与编辑器，无需给终端授权）；
+   - **较早版本 macOS**：打开 **系统设置 → 隐私与安全性 → 辅助功能**，添加并开启 **`Learn English.app`**；
+   - 授权完成后，点击顶部菜单栏图标的 **「重启应用」** 即可在任意软件中选中英文按 `Option + Q` 划词。
 
 ## 运行单元测试
 

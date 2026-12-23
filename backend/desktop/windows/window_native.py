@@ -211,12 +211,15 @@ class WindowsWindowNativeAdapter:
         window: Any,
         *,
         on_deactivate: Callable[[], object],
+        on_reopen: Callable[[], object] | None = None,
     ) -> None:
         """在 WinForms 原生窗体层挂载 ``Deactivate`` 事件，实现点外部空白自动隐藏。
 
         :param window: ``pywebview`` 窗口对象。
         :param on_deactivate: 窗体失焦时的回调函数。
+        :param on_reopen: 可选应用二次打开回调（Windows 端通过托盘与单实例重启控制）。
         """
+        del on_reopen
         if window is None:
             return
         try:
