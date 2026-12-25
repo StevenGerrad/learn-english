@@ -47,13 +47,15 @@ class HealthResponse(BaseModel):
 
     #: 服务运行状态标识
     status: str
+    #: 当前激活的大模型提供方标识
+    provider: str = ""
     #: 当前配置的推理模型名称
     model: str
     #: 当前配置的主力语音引擎名称
     speech_engine: str
     #: 当前配置的兜底语音引擎名称
     fallback_engine: str
-    #: 是否已配置有效的 DeepSeek API 密钥
+    #: 是否已配置有效的当前大模型提供方 API 密钥
     api_key_configured: bool
 
 
@@ -82,7 +84,7 @@ class FrontendConfigResponse(BaseModel):
     hotkey_error: str | None = None
     #: 后端统一注册的自定义 Markdown 扩展标签列表
     supported_tags: list[str] = Field(default_factory=lambda: ["speak", "tier"])
-    #: 是否已配置有效的 DeepSeek API 密钥
+    #: 是否已配置有效的当前大模型提供方 API 密钥
     api_key_configured: bool
     #: 是否开启后台防幻觉核验与权威内容补充
     grounding_enabled: bool = True

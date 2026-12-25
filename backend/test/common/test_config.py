@@ -15,6 +15,7 @@ from backend.common.config import (
     load_app_config,
     load_env_file,
     load_vocab_keys,
+    resolve_chat_completions_url,
 )
 from backend.common.errors import ConfigError
 
@@ -247,6 +248,72 @@ class TestConfig(unittest.TestCase):
             )
             with self.assertRaises(ConfigError):
                 load_app_config(root, require_api_key=False)
+
+    def test_resolve_chat_completions_url_handles_variants(self) -> None:
+        """测试 OpenAI 兼容接口路径拼接兼容根路径、``/v1`` 路径及完整端点路径。"""
+        self.assertEqual(
+            resolve_chat_completions_url("https://api.deepseek.com"),
+            "https://api.deepseek.com/chat/completions",
+        )
+        self.assertEqual(
+            resolve_chat_completions_url("https://tokenhub.tencentmaas.com/v1/"),
+            "https://tokenhub.tencentmaas.com/v1/chat/completions",
+        )
+        self.assertEqual(
+            resolve_chat_completions_url("https://example.com/v1/chat/completions"),
+            "https://example.com/v1/chat/completions",
+        )
+        with self.assertRaises(ConfigError):
+            resolve_chat_completions_url("   ")
+
+    def test_multi_provider_llm_switching_extra_body_and_env_override(self) -> None:
+        """测试 ``[llm.providers.*]`` 多供应商切换、``extra_body`` 解析及 ``LLM_PROVIDER`` 覆盖。"""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            (root / "config.toml").write_text(
+                (
+                    "[llm]\n"
+                    "provider = 'deepseek'\n"
+                    "[llm.providers.deepseek]\n"
+                    "base_url = 'https://api.deepseek.com'\n"
+                    "model = 'deepseek-chat'\n"
+                    "api_key_env = 'DEEPSEEK_API_KEY'\n"
+                    "[llm.providers.tokenhub]\n"
+                    "base_url = 'https://tokenhub.tencentmaas.com/v1'\n"
+                    "model = 'hy4-flash'\n"
+                    "api_key_env = 'TOKENHUB_API_KEY'\n"
+                    "supports_json_mode = false\n"
+                    "extra_body = { reasoning_effort = 'no_think' }\n"
+                ),
+                encoding="utf-8",
+            )
+            (root / ".env").write_text(
+                "DEEPSEEK_API_KEY=ds-secret\nTOKENHUB_API_KEY=th-secret\n",
+                encoding="utf-8",
+            )
+
+            with patch.dict(os.environ, {"LLM_PROVIDER": "", "DEEPSEEK_API_KEY": "", "TOKENHUB_API_KEY": ""}, clear=False):
+                ds_cfg = load_app_config(root, require_api_key=True)
+                self.assertEqual(ds_cfg.llm.provider, "deepseek")
+                self.assertEqual(ds_cfg.llm.model, "deepseek-chat")
+                self.assertEqual(ds_cfg.llm.extra_body, {})
+                self.assertTrue(ds_cfg.llm.supports_json_mode)
+                self.assertEqual(ds_cfg.llm_api_key, "ds-secret")
+                self.assertEqual(set(ds_cfg.llm.providers.keys()), {"deepseek", "tokenhub"})
+
+            with patch.dict(os.environ, {"LLM_PROVIDER": "tokenhub", "TOKENHUB_API_KEY": ""}, clear=False):
+                th_cfg = load_app_config(root, require_api_key=True)
+                self.assertEqual(th_cfg.llm.provider, "tokenhub")
+                self.assertEqual(th_cfg.llm.base_url, "https://tokenhub.tencentmaas.com/v1")
+                self.assertEqual(th_cfg.llm.model, "hy4-flash")
+                self.assertEqual(th_cfg.llm.extra_body, {"reasoning_effort": "no_think"})
+                self.assertFalse(th_cfg.llm.supports_json_mode)
+                self.assertEqual(th_cfg.llm_api_key_name, "TOKENHUB_API_KEY")
+                self.assertEqual(th_cfg.llm_api_key, "th-secret")
+
+            with patch.dict(os.environ, {"LLM_PROVIDER": "unknown"}, clear=False):
+                with self.assertRaises(ConfigError):
+                    load_app_config(root, require_api_key=False)
 
 
 if __name__ == "__main__":

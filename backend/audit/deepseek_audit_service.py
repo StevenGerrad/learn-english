@@ -1,4 +1,4 @@
-"""基于 DeepSeek JSON 模式实现的后台卡片幻觉核验与权威内容补充服务。"""
+"""基于通用 OpenAI 兼容接口实现的后台卡片幻觉核验与权威内容补充服务。"""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from backend.audit.dto.audit_service_dto import (
     CardAuditParam,
     CardAuditResult,
 )
-from backend.common.config import AppConfig
+from backend.common.config import AppConfig, resolve_chat_completions_url
 from backend.common.errors import ConfigError, ExternalServiceError
 from backend.common.logging import get_logger, new_trace_id
 from backend.common.prompt_loader import load_default_audit_prompt
@@ -124,16 +124,24 @@ def _parse_audit_json(
     )
 
 
-class DeepSeekCardAuditService:
-    """通过 DeepSeek OpenAI 兼容接口执行后台非流式防幻觉核验与内容补充。"""
+class OpenAICompatCardAuditService:
+    """通过 OpenAI 兼容 Chat Completions 接口执行后台非流式防幻觉核验与内容补充。"""
 
-    def __init__(self, config: AppConfig) -> None:
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
         """初始化后台审校服务。
 
         :param config: 应用全局配置对象。
+        :param transport: 可选 HTTP 传输层（主要用于单元测试注入 Mock 响应）。
         """
         #: 全局配置对象
         self._config = config
+        #: 可选自定义 HTTPX 异步传输层
+        self._transport = transport
         #: 缓存配置中加载的审校系统提示词（来自 prompts/card_audit.md）
         self._system_prompt = (
             config.grounding.audit_system_prompt.strip() or _build_audit_system_prompt()
@@ -161,6 +169,7 @@ class DeepSeekCardAuditService:
                 f"未配置 {self._config.llm_api_key_name}，无法执行后台防幻觉核验。"
             )
 
+        provider = self._config.llm.provider
         sources_used = tuple(dict.fromkeys(ev.source_name for ev in param.evidences))
         user_lines = [
             f"Target text: {param.text.strip()}",
@@ -174,43 +183,52 @@ class DeepSeekCardAuditService:
             + _format_evidences_block(param.evidences)
         )
 
-        endpoint = f"{self._config.llm.base_url.rstrip('/')}/v1/chat/completions"
-        payload = {
-            "model": self._config.llm.model,
-            "temperature": self._config.grounding.audit_temperature,
-            "max_tokens": self._config.grounding.audit_max_tokens,
-            "stream": False,
-            "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": self._system_prompt},
-                {"role": "user", "content": "\n".join(user_lines)},
-            ],
-        }
+        endpoint = resolve_chat_completions_url(self._config.llm.base_url)
+        payload: dict[str, Any] = dict(self._config.llm.extra_body)
+        payload.update(
+            {
+                "model": self._config.llm.model,
+                "temperature": self._config.grounding.audit_temperature,
+                "max_tokens": self._config.grounding.audit_max_tokens,
+                "stream": False,
+                "messages": [
+                    {"role": "system", "content": self._system_prompt},
+                    {"role": "user", "content": "\n".join(user_lines)},
+                ],
+            }
+        )
+        if self._config.llm.supports_json_mode:
+            payload["response_format"] = {"type": "json_object"}
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         }
 
         _LOGGER.info(
-            "发起后台防幻觉核验: trace=%s, text=%r, sources=%s",
+            "发起后台防幻觉核验: trace=%s, provider=%s, model=%s, text=%r, sources=%s",
             tid,
+            provider,
+            self._config.llm.model,
             param.text.strip()[:40],
             sources_used,
         )
         try:
-            async with httpx.AsyncClient(timeout=self._config.llm.timeout_seconds) as client:
+            async with httpx.AsyncClient(
+                timeout=self._config.llm.timeout_seconds,
+                transport=self._transport,
+            ) as client:
                 resp = await client.post(endpoint, headers=headers, json=payload)
                 if resp.status_code != 200:
                     raise ExternalServiceError(
-                        f"后台核验模型返回 HTTP {resp.status_code}: {resp.text[:200]}"
+                        f"后台核验模型 ({provider}) 返回 HTTP {resp.status_code}: {resp.text[:200]}"
                     )
                 body = resp.json()
         except ExternalServiceError:
             raise
         except httpx.TimeoutException as exc:
-            raise ExternalServiceError("后台防幻觉核验模型请求超时。") from exc
+            raise ExternalServiceError(f"后台防幻觉核验模型 ({provider}) 请求超时。") from exc
         except (httpx.HTTPError, ValueError) as exc:
-            raise ExternalServiceError(f"后台防幻觉核验请求失败: {exc}") from exc
+            raise ExternalServiceError(f"后台防幻觉核验请求 ({provider}) 失败: {exc}") from exc
 
         choices = body.get("choices") or []
         content = ""
@@ -220,7 +238,7 @@ class DeepSeekCardAuditService:
                 content = str(msg.get("content", ""))
 
         if not content.strip():
-            raise ExternalServiceError("后台防幻觉核验模型返回空响应。")
+            raise ExternalServiceError(f"后台防幻觉核验模型 ({provider}) 返回空响应。")
 
         result = _parse_audit_json(
             content,
@@ -244,3 +262,7 @@ class DeepSeekCardAuditService:
                 result.summary,
             )
         return result
+
+
+#: 向后兼容旧版导出别名
+DeepSeekCardAuditService = OpenAICompatCardAuditService

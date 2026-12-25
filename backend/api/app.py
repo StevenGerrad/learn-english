@@ -20,7 +20,7 @@ from backend.api.schemas import (
     SpeakRequest,
 )
 from backend.audit.audit_service import CardAuditService
-from backend.audit.deepseek_audit_service import DeepSeekCardAuditService
+from backend.audit.deepseek_audit_service import OpenAICompatCardAuditService
 from backend.audit.dto.audit_service_dto import CardAuditParam
 from backend.common.config import AppConfig, normalize_platform_name
 from backend.common.errors import (
@@ -35,7 +35,7 @@ from backend.grounding.composite_grounding_service import CompositeGroundingServ
 from backend.grounding.dto.grounding_service_dto import GroundingQuery
 from backend.grounding.grounding_service import GroundingService
 from backend.grounding.providers import build_grounding_channels
-from backend.lookup.deepseek_lookup_service import DeepSeekLookupService
+from backend.lookup.deepseek_lookup_service import OpenAICompatLookupService
 from backend.lookup.dto.lookup_service_dto import LookupParam
 from backend.lookup.lookup_service import LookupService
 from backend.lookup.speak_tag_extractor import SpeakTagExtractor
@@ -133,12 +133,12 @@ def create_app(
     :param runtime_status: 可选桌面运行期状态对象（用于透出全局热键注册结果）。
     :returns: 完成路由注册与静态资源挂载的 :class:`FastAPI` 实例。
     """
-    resolved_lookup: LookupService = lookup_service or DeepSeekLookupService(config)
+    resolved_lookup: LookupService = lookup_service or OpenAICompatLookupService(config)
     resolved_speech: SpeechService = speech_service or build_default_speech_service(config)
     resolved_grounding: GroundingService = grounding_service or CompositeGroundingService(
         build_grounding_channels(config)
     )
-    resolved_audit: CardAuditService = audit_service or DeepSeekCardAuditService(config)
+    resolved_audit: CardAuditService = audit_service or OpenAICompatCardAuditService(config)
     resolved_status = runtime_status or RuntimeStatus()
 
     app = FastAPI(title="learn-english", version="0.1.0")
@@ -161,6 +161,7 @@ def create_app(
         """
         return HealthResponse(
             status="ok",
+            provider=config.llm.provider,
             model=config.llm.model,
             speech_engine=config.speech.engine,
             fallback_engine=config.speech.fallback_engine,

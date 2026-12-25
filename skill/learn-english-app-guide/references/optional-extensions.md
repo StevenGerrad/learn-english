@@ -118,9 +118,29 @@ Merriam-Webster 为非商用个人学习提供免费的开发者 Key（1,000 次
 
 ---
 
-## 扩展四：切换其他 OpenAI 兼容大模型（可选）
+## 扩展四：切换其他 OpenAI 兼容大模型（DeepSeek / 混元 TokenHub 等）
 
-如果希望将首轮卡片生成或审校模型从默认的 DeepSeek 切换为其他 OpenAI 兼容接口：
-1. 在 `config.toml` 中修改 `[llm]` 节的 `provider`、`base_url` 与 `model`；
-2. 在 `.env` 中按 `<PROVIDER>_API_KEY` 格式添加对应密钥（例如 `OPENAI_API_KEY=...` 或 `GEMINI_API_KEY=...`）；
-3. 重启应用生效。
+项目支持在 `config.toml` 中预先登记多个 OpenAI 兼容供应商档案（`[llm.providers.<name>]`），实现**改一行即可切换**：
+
+1. **在 `config.toml` 中登记并切换供应商**（默认已在 `config.example.toml` 内置 `deepseek` 与 `tokenhub` 两个档案）：
+   ```toml
+   [llm]
+   # 改这一行即可在已登记渠道间切换：deepseek / tokenhub
+   provider = "tokenhub"
+
+   [llm.providers.deepseek]
+   base_url = "https://api.deepseek.com"
+   model = "deepseek-chat"
+   api_key_env = "DEEPSEEK_API_KEY"
+
+   [llm.providers.tokenhub]
+   base_url = "https://tokenhub.tencentmaas.com/v1"
+   model = "hy4-flash"
+   api_key_env = "TOKENHUB_API_KEY"
+   extra_body = { reasoning_effort = "no_think" }
+   ```
+   - 如需临时覆盖而不改 `config.toml`，可在 `.env` 或环境变量中设置 `LLM_PROVIDER=tokenhub`；
+   - 若某兼容网关不支持 `response_format = {"type": "json_object"}`，可在其 `[llm.providers.<name>]` 下设置 `supports_json_mode = false`。
+2. **在 `.env` 中存放对应密钥**：
+   - 按 `api_key_env`（或默认 `<PROVIDER>_API_KEY`）在 `.env` 中并存多份密钥，例如 `DEEPSEEK_API_KEY=...` 与 `TOKENHUB_API_KEY=...`；
+3. **重启应用生效**（Windows 双击 `launch.vbs`，macOS 点击菜单栏「重启应用」）。

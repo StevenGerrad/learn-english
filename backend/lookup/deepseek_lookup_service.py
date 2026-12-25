@@ -1,4 +1,4 @@
-"""基于 DeepSeek OpenAI 兼容接口的流式划词解析服务实现。"""
+"""基于通用 OpenAI 兼容 Chat Completions 接口的流式划词解析服务实现。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import json
 
 import httpx
 
-from backend.common.config import AppConfig
+from backend.common.config import AppConfig, resolve_chat_completions_url
 from backend.common.errors import ConfigError, ExternalServiceError
 from backend.common.logging import get_logger, reset_trace_id, set_trace_id
 from backend.lookup.dto.lookup_service_dto import LookupChunkResult, LookupParam
@@ -35,8 +35,8 @@ def _build_user_prompt(param: LookupParam) -> str:
     return "\n".join(lines)
 
 
-class DeepSeekLookupService:
-    """调用 DeepSeek 流式对话接口实现 :class:`LookupService` 协议。"""
+class OpenAICompatLookupService:
+    """调用 OpenAI 兼容流式对话接口实现 :class:`LookupService` 协议。"""
 
     def __init__(
         self,
@@ -44,7 +44,7 @@ class DeepSeekLookupService:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        """初始化 DeepSeek 划词解析服务。
+        """初始化 OpenAI 兼容划词解析服务。
 
         :param config: 应用全局配置对象。
         :param transport: 可选 HTTP 传输层（主要用于单元测试注入 Mock 响应）。
@@ -66,7 +66,7 @@ class DeepSeekLookupService:
         :param trace_id: 调用方透传的链路追踪标识；为 ``None`` 时自动生成。
         :returns: 异步迭代器，按顺序产出 :class:`LookupChunkResult` 分片，末尾分片 ``done=True``。
         :raises ValidationError: 当 ``param`` 校验不通过时抛出。
-        :raises ConfigError: 当未配置 ``DEEPSEEK_API_KEY`` 时抛出。
+        :raises ConfigError: 当未配置当前提供方对应 API 密钥时抛出。
         :raises ExternalServiceError: 当上游接口返回非 2xx、网络异常或响应格式非法时抛出。
         """
         param.validate()
@@ -75,26 +75,31 @@ class DeepSeekLookupService:
             key_name = self._config.llm_api_key_name
             raise ConfigError(f"未配置 {key_name}，请在项目根目录 .env 中填入后再试。")
 
+        provider = self._config.llm.provider
         resolved_trace_id, token = set_trace_id(trace_id)
         try:
-            endpoint = f"{self._config.llm.base_url.rstrip('/')}/chat/completions"
-            payload = {
-                "model": self._config.llm.model,
-                "messages": [
-                    {"role": "system", "content": self._config.llm.system_prompt},
-                    {"role": "user", "content": _build_user_prompt(param)},
-                ],
-                "temperature": self._config.llm.temperature,
-                "max_tokens": self._config.llm.max_tokens,
-                "stream": True,
-            }
+            endpoint = resolve_chat_completions_url(self._config.llm.base_url)
+            payload = dict(self._config.llm.extra_body)
+            payload.update(
+                {
+                    "model": self._config.llm.model,
+                    "messages": [
+                        {"role": "system", "content": self._config.llm.system_prompt},
+                        {"role": "user", "content": _build_user_prompt(param)},
+                    ],
+                    "temperature": self._config.llm.temperature,
+                    "max_tokens": self._config.llm.max_tokens,
+                    "stream": True,
+                }
+            )
             headers = {
                 "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json",
             }
 
             _LOGGER.info(
-                "开始流式划词解析: model=%s, accent=%s, text=%r",
+                "开始流式划词解析: provider=%s, model=%s, accent=%s, text=%r",
+                provider,
                 self._config.llm.model,
                 param.accent,
                 param.text.strip(),
@@ -109,12 +114,13 @@ class DeepSeekLookupService:
                     if resp.status_code < 200 or resp.status_code >= 300:
                         body = (await resp.aread()).decode("utf-8", errors="replace")
                         _LOGGER.error(
-                            "DeepSeek 接口返回错误状态码: status=%d, body=%s",
+                            "%s 接口返回错误状态码: status=%d, body=%s",
+                            provider,
                             resp.status_code,
                             body[:300],
                         )
                         raise ExternalServiceError(
-                            f"DeepSeek 接口调用失败（HTTP {resp.status_code}）。"
+                            f"{provider} 接口调用失败（HTTP {resp.status_code}）。"
                         )
 
                     async for raw_line in resp.aiter_lines():
@@ -132,8 +138,10 @@ class DeepSeekLookupService:
                         try:
                             chunk_obj = json.loads(data_str)
                         except json.JSONDecodeError as exc:
-                            _LOGGER.error("DeepSeek SSE 分片 JSON 解析失败: %s", data_str[:200])
-                            raise ExternalServiceError("DeepSeek 返回了无法解析的流式分片。") from exc
+                            _LOGGER.error("%s SSE 分片 JSON 解析失败: %s", provider, data_str[:200])
+                            raise ExternalServiceError(
+                                f"{provider} 返回了无法解析的流式分片。"
+                            ) from exc
 
                         choices = chunk_obj.get("choices") or []
                         if not choices:
@@ -153,13 +161,18 @@ class DeepSeekLookupService:
             full_output = "".join(collected_chunks)
             yield LookupChunkResult(delta="", done=True, trace_id=resolved_trace_id)
             _LOGGER.info(
-                "流式划词解析完成: text=%r, chars=%d\n--- LLM_OUTPUT_START ---\n%s\n--- LLM_OUTPUT_END ---",
+                "流式划词解析完成: provider=%s, text=%r, chars=%d\n--- LLM_OUTPUT_START ---\n%s\n--- LLM_OUTPUT_END ---",
+                provider,
                 param.text.strip(),
                 len(full_output),
                 full_output,
             )
         except httpx.HTTPError as exc:
-            _LOGGER.error("DeepSeek 网络请求异常: %s", exc)
-            raise ExternalServiceError(f"DeepSeek 网络请求失败: {exc}") from exc
+            _LOGGER.error("%s 网络请求异常: %s", provider, exc)
+            raise ExternalServiceError(f"{provider} 网络请求失败: {exc}") from exc
         finally:
             reset_trace_id(token)
+
+
+#: 向后兼容旧版导出别名
+DeepSeekLookupService = OpenAICompatLookupService

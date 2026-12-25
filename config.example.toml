@@ -7,12 +7,9 @@
 # 4. 本工程运行与双平台交互参数 -> 本文件（config.example.toml / config.toml）
 
 [llm]
-# 模型提供方标识，一期默认使用 deepseek
+# 当前激活的 OpenAI 兼容模型提供方（改这一行即可在下方已登记渠道间一键切换：deepseek / tokenhub）
+# 也支持通过 .env 或环境变量 LLM_PROVIDER=<name> 临时覆盖
 provider = "deepseek"
-# OpenAI 兼容接口基础地址
-base_url = "https://api.deepseek.com"
-# 推理模型名称（关闭思考模式以降低首字延迟）
-model = "deepseek-chat"
 # 单次流式请求超时时间（秒）
 timeout_seconds = 30.0
 # 采样温度，学习卡片推荐保持较低随机性
@@ -21,6 +18,25 @@ temperature = 0.3
 max_tokens = 1024
 # 首轮划词学习卡片系统提示词文件路径（相对项目根目录，统一存放于公开的 prompts/ 目录）
 prompt_file = "prompts/lookup_card.md"
+
+# 渠道 1：DeepSeek 官方接口
+[llm.providers.deepseek]
+base_url = "https://api.deepseek.com"
+model = "deepseek-chat"
+api_key_env = "DEEPSEEK_API_KEY"
+
+# 渠道 2：腾讯混元 TokenHub OpenAI 兼容接口（关闭思考模式以降低首字延迟）
+[llm.providers.tokenhub]
+base_url = "https://tokenhub.tencentmaas.com/v1"
+model = "hy4-flash"
+api_key_env = "TOKENHUB_API_KEY"
+extra_body = { reasoning_effort = "no_think" }
+
+# 渠道 3（可选示例）：标准 OpenAI 或其他兼容网关
+# [llm.providers.openai]
+# base_url = "https://api.openai.com/v1"
+# model = "gpt-4o-mini"
+# api_key_env = "OPENAI_API_KEY"
 
 [speech]
 # 主力语音引擎（edge=微软在线神经语音，零模型开箱即用 | kokoro=纯本地离线神经语音，启用方法见 skill/learn-english-app-guide/references/optional-extensions.md）

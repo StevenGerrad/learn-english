@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import unittest
 
-from backend.audit.deepseek_audit_service import _parse_audit_json
+import httpx
+
+from backend.audit.deepseek_audit_service import OpenAICompatCardAuditService, _parse_audit_json
+from backend.audit.dto.audit_service_dto import CardAuditParam
+from backend.common.config import AppConfig, DesktopConfig, LlmConfig, ServerConfig, SpeechConfig
 from backend.common.errors import ExternalServiceError
+from backend.grounding.dto.grounding_service_dto import GroundingEvidence
 
 
 class TestDeepSeekAuditService(unittest.TestCase):
@@ -67,6 +73,78 @@ class TestDeepSeekAuditService(unittest.TestCase):
         """测试非合法 JSON 输出抛出 ``ExternalServiceError``。"""
         with self.assertRaises(ExternalServiceError):
             _parse_audit_json("not-json-at-all", sources_used=(), trace_id="t-4")
+
+
+class TestOpenAICompatAuditServiceHttp(unittest.IsolatedAsyncioTestCase):
+    """验证审校服务在通用 OpenAI 兼容网关下的端点拼接、``extra_body`` 与 ``supports_json_mode`` 控制。"""
+
+    async def test_audit_url_extra_body_and_optional_json_mode(self) -> None:
+        """测试 ``/v1`` 路径不重复拼接，且 ``supports_json_mode=False`` 时不携带 ``response_format``。"""
+        captured: dict[str, object] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["url"] = str(request.url)
+            captured["body"] = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "verdict": "verified",
+                                        "summary": "ok",
+                                        "issues": [],
+                                        "enrichments": [],
+                                        "revised_markdown": "",
+                                    }
+                                )
+                            }
+                        }
+                    ]
+                },
+            )
+
+        cfg = AppConfig(
+            project_root=Path("."),
+            llm=LlmConfig(
+                provider="tokenhub",
+                base_url="https://tokenhub.tencentmaas.com/v1",
+                model="hy4-flash",
+                api_key_env="TOKENHUB_API_KEY",
+                extra_body={"reasoning_effort": "no_think"},
+                supports_json_mode=False,
+            ),
+            speech=SpeechConfig(),
+            desktop=DesktopConfig(),
+            server=ServerConfig(),
+            secrets={"TOKENHUB_API_KEY": "th-test-key"},
+        )
+        svc = OpenAICompatCardAuditService(cfg, transport=httpx.MockTransport(handler))
+        param = CardAuditParam(
+            text="conduct",
+            draft_markdown="### conduct\n...",
+            evidences=(
+                GroundingEvidence(
+                    source_id="wiktionary",
+                    source_name="Wiktionary",
+                    transport="offline",
+                    headword="conduct",
+                    pronunciations=("/ˈkɑndʌkt/",),
+                    definitions=("To lead or guide.",),
+                    etymology="From Latin conducere.",
+                    raw_excerpt="conduct: to lead or guide.",
+                ),
+            ),
+        )
+        res = await svc.audit(param, trace_id="trace-audit-1")
+        self.assertEqual(res.verdict, "verified")
+        self.assertEqual(captured["url"], "https://tokenhub.tencentmaas.com/v1/chat/completions")
+        body = captured["body"]
+        assert isinstance(body, dict)
+        self.assertEqual(body["reasoning_effort"], "no_think")
+        self.assertNotIn("response_format", body)
 
 
 if __name__ == "__main__":

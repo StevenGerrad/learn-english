@@ -133,11 +133,48 @@ def format_hotkey_label(hotkey: str, *, platform_key: str | None = None) -> str:
     return " + ".join(formatted)
 
 
+def resolve_chat_completions_url(base_url: str) -> str:
+    """将供应商的 ``base_url`` 归一化为 OpenAI 兼容的 ``/chat/completions`` 端点。
+
+    支持传入不带版本路径的根地址（如 ``https://api.deepseek.com``）、
+    已包含 ``/v1`` 的地址（如 ``https://tokenhub.tencentmaas.com/v1``），
+    或完整端点地址（以 ``/chat/completions`` 结尾）。
+
+    :param base_url: 供应商基础接口地址。
+    :returns: 归一化后的完整 ``chat/completions`` 请求地址。
+    :raises ConfigError: 当 ``base_url`` 为空时抛出。
+    """
+    cleaned = base_url.strip().rstrip("/")
+    if not cleaned:
+        raise ConfigError("llm.base_url 不能为空。")
+    if cleaned.endswith("/chat/completions"):
+        return cleaned
+    return f"{cleaned}/chat/completions"
+
+
+@dataclass(frozen=True)
+class LlmProviderConfig:
+    """单个 OpenAI 兼容大模型供应商档案配置（来自 ``[llm.providers.<name>]``）。"""
+
+    #: 供应商标识（如 ``deepseek``、``tokenhub``）
+    name: str
+    #: OpenAI 兼容接口基础地址
+    base_url: str
+    #: 该供应商下使用的模型标识
+    model: str
+    #: 可选自定义密钥环境变量名（留空时按 ``<NAME>_API_KEY`` 推导）
+    api_key_env: str = ""
+    #: 透传给 Chat Completions 请求体的供应商扩展参数
+    extra_body: dict[str, Any] = field(default_factory=dict)
+    #: 后台审校是否支持 ``response_format={"type": "json_object"}``
+    supports_json_mode: bool = True
+
+
 @dataclass(frozen=True)
 class LlmConfig:
     """大模型推理相关配置。"""
 
-    #: 模型提供方标识（用于拼装 ``<PROVIDER>_API_KEY``，默认 ``deepseek``）
+    #: 当前激活的模型提供方标识（用于匹配 ``[llm.providers.<name>]`` 及推导密钥名）
     provider: str = "deepseek"
     #: OpenAI 兼容接口基础地址
     base_url: str = "https://api.deepseek.com"
@@ -153,6 +190,14 @@ class LlmConfig:
     prompt_file: str = DEFAULT_LOOKUP_PROMPT_REL_PATH
     #: 渲染完毕的首轮学习卡片系统提示词文本
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
+    #: 可选自定义密钥环境变量名（留空时按 ``<PROVIDER>_API_KEY`` 推导）
+    api_key_env: str = ""
+    #: 透传给 Chat Completions 请求体的供应商扩展参数
+    extra_body: dict[str, Any] = field(default_factory=dict)
+    #: 后台审校是否支持 ``response_format={"type": "json_object"}``
+    supports_json_mode: bool = True
+    #: 已登记的多供应商档案映射（键为小写供应商名）
+    providers: dict[str, LlmProviderConfig] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -293,10 +338,15 @@ class AppConfig:
 
     @property
     def llm_api_key_name(self) -> str:
-        """返回当前 ``llm.provider`` 对应的标准密钥环境变量名。
+        """返回当前 ``llm`` 配置对应的标准密钥环境变量名。
 
-        :returns: 形如 ``"DEEPSEEK_API_KEY"`` 或 ``"OPENAI_API_KEY"`` 的大写密钥名。
+        优先使用当前供应商档案显式声明的 ``api_key_env``，否则按 ``<PROVIDER>_API_KEY`` 推导。
+
+        :returns: 形如 ``"DEEPSEEK_API_KEY"`` 或 ``"TOKENHUB_API_KEY"`` 的大写密钥名。
         """
+        explicit = self.llm.api_key_env.strip()
+        if explicit:
+            return explicit
         return f"{self.llm.provider.strip().upper()}_API_KEY"
 
     @property
@@ -495,6 +545,12 @@ def _validate_config(
     desktop = app_config.desktop
     server = app_config.server
 
+    if not llm.provider.strip():
+        raise ConfigError("llm.provider 不能为空。")
+    if not llm.base_url.strip():
+        raise ConfigError("llm.base_url 不能为空。")
+    if not llm.model.strip():
+        raise ConfigError("llm.model 不能为空。")
     if llm.timeout_seconds <= 0:
         raise ConfigError("llm.timeout_seconds 必须大于 0。")
     if not (0.0 <= llm.temperature <= 2.0):
@@ -583,6 +639,10 @@ def load_app_config(
     server_raw = raw.get("server", {})
     grounding_raw = raw.get("grounding", {})
 
+    # 先加载旧版 vocab_key，再用标准 .env 覆盖，确保 .env 始终拥有更高优先级
+    secrets = load_env_file(resolved_root / "vocab_key")
+    secrets.update(load_env_file(resolved_root / ".env"))
+
     prompt_file = (
         str(llm_raw.get("prompt_file", DEFAULT_LOOKUP_PROMPT_REL_PATH)).strip()
         or DEFAULT_LOOKUP_PROMPT_REL_PATH
@@ -598,15 +658,82 @@ def load_app_config(
         )
     )
 
+    active_provider = (
+        os.environ.get("LLM_PROVIDER", "").strip()
+        or secrets.get("LLM_PROVIDER", "").strip()
+        or str(llm_raw.get("provider", LlmConfig.provider)).strip()
+    ).lower()
+
+    raw_providers = llm_raw.get("providers")
+    parsed_providers: dict[str, LlmProviderConfig] = {}
+    if raw_providers is not None:
+        if not isinstance(raw_providers, dict):
+            raise ConfigError("配置文件 [llm.providers] 必须为表结构。")
+        for raw_name, raw_cfg in raw_providers.items():
+            if not isinstance(raw_cfg, dict):
+                raise ConfigError(f"配置文件 [llm.providers.{raw_name}] 必须为表结构。")
+            pname = str(raw_name).strip().lower()
+            if not pname:
+                raise ConfigError("llm.providers 中存在空的供应商名称。")
+            p_base_url = str(raw_cfg.get("base_url", "")).strip()
+            p_model = str(raw_cfg.get("model", "")).strip()
+            if not p_base_url:
+                raise ConfigError(f"配置文件 [llm.providers.{pname}] 缺少 base_url。")
+            if not p_model:
+                raise ConfigError(f"配置文件 [llm.providers.{pname}] 缺少 model。")
+            p_api_key_env = str(raw_cfg.get("api_key_env", "")).strip()
+            p_extra_body = raw_cfg.get("extra_body", {})
+            if p_extra_body is None:
+                p_extra_body = {}
+            if not isinstance(p_extra_body, dict):
+                raise ConfigError(f"配置文件 [llm.providers.{pname}].extra_body 必须为表结构。")
+            p_supports_json = bool(raw_cfg.get("supports_json_mode", True))
+            parsed_providers[pname] = LlmProviderConfig(
+                name=pname,
+                base_url=p_base_url,
+                model=p_model,
+                api_key_env=p_api_key_env,
+                extra_body=dict(p_extra_body),
+                supports_json_mode=p_supports_json,
+            )
+
+    if parsed_providers:
+        if active_provider not in parsed_providers:
+            available = ", ".join(sorted(parsed_providers))
+            raise ConfigError(
+                f"未找到大模型供应商 '{active_provider}' 的配置，可用供应商: {available}"
+            )
+        selected_profile = parsed_providers[active_provider]
+        resolved_base_url = selected_profile.base_url
+        resolved_model = selected_profile.model
+        resolved_api_key_env = selected_profile.api_key_env
+        resolved_extra_body = selected_profile.extra_body
+        resolved_supports_json = selected_profile.supports_json_mode
+    else:
+        flat_extra_body = llm_raw.get("extra_body", {})
+        if flat_extra_body is None:
+            flat_extra_body = {}
+        if not isinstance(flat_extra_body, dict):
+            raise ConfigError("配置文件 [llm].extra_body 必须为表结构。")
+        resolved_base_url = str(llm_raw.get("base_url", LlmConfig.base_url))
+        resolved_model = str(llm_raw.get("model", LlmConfig.model))
+        resolved_api_key_env = str(llm_raw.get("api_key_env", "")).strip()
+        resolved_extra_body = dict(flat_extra_body)
+        resolved_supports_json = bool(llm_raw.get("supports_json_mode", True))
+
     llm = LlmConfig(
-        provider=str(llm_raw.get("provider", LlmConfig.provider)),
-        base_url=str(llm_raw.get("base_url", LlmConfig.base_url)),
-        model=str(llm_raw.get("model", LlmConfig.model)),
+        provider=active_provider,
+        base_url=resolved_base_url,
+        model=resolved_model,
         timeout_seconds=float(llm_raw.get("timeout_seconds", LlmConfig.timeout_seconds)),
         temperature=float(llm_raw.get("temperature", LlmConfig.temperature)),
         max_tokens=int(llm_raw.get("max_tokens", LlmConfig.max_tokens)),
         prompt_file=prompt_file,
         system_prompt=resolved_system_prompt,
+        api_key_env=resolved_api_key_env,
+        extra_body=resolved_extra_body,
+        supports_json_mode=resolved_supports_json,
+        providers=parsed_providers,
     )
 
     speech = SpeechConfig(
@@ -670,10 +797,6 @@ def load_app_config(
         ),
     )
     grounding_sources = _read_grounding_sources(resolved_root, grounding.sources_file)
-
-    # 先加载旧版 vocab_key，再用标准 .env 覆盖，确保 .env 始终拥有更高优先级
-    secrets = load_env_file(resolved_root / "vocab_key")
-    secrets.update(load_env_file(resolved_root / ".env"))
 
     app_config = AppConfig(
         project_root=resolved_root,

@@ -15,7 +15,11 @@ from backend.common.config import (
     SpeechConfig,
 )
 from backend.common.errors import ConfigError, ExternalServiceError
-from backend.lookup.deepseek_lookup_service import DeepSeekLookupService, _build_user_prompt
+from backend.lookup.deepseek_lookup_service import (
+    DeepSeekLookupService,
+    OpenAICompatLookupService,
+    _build_user_prompt,
+)
 from backend.lookup.dto.lookup_service_dto import LookupParam
 
 
@@ -112,6 +116,43 @@ class TestDeepSeekLookupService(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Target selection: frustration", prompt)
         self.assertIn("[[frustration]]", prompt)
         self.assertIn("Logic_of_English.pdf", prompt)
+
+    async def test_stream_lookup_merges_extra_body_and_resolves_v1_url(self) -> None:
+        """测试 ``/v1`` 基础地址不会重复拼接，且 ``extra_body`` 正确透传而不覆盖核心字段。"""
+        captured: dict[str, object] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            import json as _json
+
+            captured["url"] = str(request.url)
+            captured["body"] = _json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                text='data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n',
+            )
+
+        cfg = AppConfig(
+            project_root=Path("."),
+            llm=LlmConfig(
+                provider="tokenhub",
+                base_url="https://tokenhub.tencentmaas.com/v1",
+                model="hy4-flash",
+                api_key_env="TOKENHUB_API_KEY",
+                extra_body={"reasoning_effort": "no_think", "model": "should-not-override"},
+            ),
+            speech=SpeechConfig(),
+            desktop=DesktopConfig(),
+            server=ServerConfig(),
+            secrets={"TOKENHUB_API_KEY": "th-test-key"},
+        )
+        service = OpenAICompatLookupService(cfg, transport=httpx.MockTransport(handler))
+        chunks = [c async for c in service.stream_lookup(LookupParam(text="conduct"))]
+        self.assertEqual(chunks[-1].done, True)
+        self.assertEqual(captured["url"], "https://tokenhub.tencentmaas.com/v1/chat/completions")
+        body = captured["body"]
+        assert isinstance(body, dict)
+        self.assertEqual(body["model"], "hy4-flash")
+        self.assertEqual(body["reasoning_effort"], "no_think")
 
 
 if __name__ == "__main__":
